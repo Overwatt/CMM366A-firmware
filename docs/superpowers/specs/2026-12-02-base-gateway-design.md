@@ -32,7 +32,7 @@ digital inputs; the relay (never driven); the USB host port (its 5 V stays off).
 | Module power | PB0 high = on (pull-down holds it off) |
 | RS485 | USART6 (PC6 TX, PC7 RX); PB12 low = transmit (pull-up = receive; no echo while sending) |
 | EEPROM | 24C32 (4 KB, 32-byte pages, 2-byte addresses) at 0x50 on I2C1, PB8 SCL / PB9 SDA |
-| LEDs (low = on) | PA15 POWER/ALARM red, PB3 WIFI, PB4 LINK, PB5 RS232 |
+| LEDs (low = on) | PC10 POWER/ALARM green, PA15 POWER/ALARM red, PC11 RS485, PC12 USB, PB3 WIFI, PB4 LINK, PB5 RS232 |
 | Leave alone | PC0 relay (never driven), PC8 USB host 5 V (low = on; keep high/off), PD2 button (input) |
 
 ## Architecture
@@ -176,7 +176,9 @@ Settings v1:
 |---|---|---|---|
 | WIFI | joined, servers open | joining or module starting | module off or failed |
 | LINK | at least one gateway client connected | | none |
-| POWER/ALARM (red) | the last 3 gateway requests in a row timed out (controller not answering) | | otherwise |
+| POWER/ALARM | green while running; red instead when the last 3 gateway requests in a row timed out (controller not answering) | | |
+| RS485 | steady during that alarm | a short flash per reply from the controller | idle |
+| USB | | | always (host port unused) |
 | RS232 | | | always (port unused) |
 
 ## Errors and recovery

@@ -16,7 +16,7 @@ uint32_t board_ms(void);                  /* since start, wraps after 49 days */
 uint32_t board_us(void);                  /* free-running microseconds from TIM2 (wraps after 71 min) */
 bool     board_hse_ok(void);              /* the 8 MHz crystal started */
 
-enum { LED_ALARM, LED_WIFI, LED_LINK, LED_RS232, LED_COUNT };
+enum { LED_ALARM, LED_WIFI, LED_LINK, LED_RS232, LED_POWER, LED_RS485, LED_USB, LED_COUNT };
 void board_led(int led, bool on);
 
 void board_module_power(bool on);         /* PB0: the WiFi module's supply */

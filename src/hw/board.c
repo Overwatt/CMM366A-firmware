@@ -74,8 +74,10 @@ static void pin_write(int port, int pin, int level) {
     ports[port]->BSRR = level ? (1u << pin) : (1u << (pin + 16));
 }
 
-/* LEDs are active low: PA15 ALARM (red), PB3 WIFI, PB4 LINK, PB5 RS232. */
-static const struct { uint8_t port, pin; } leds[LED_COUNT] = {{0, 15}, {1, 3}, {1, 4}, {1, 5}};
+/* LEDs are active low: PA15 ALARM (POWER/ALARM's red half), PB3 WIFI, PB4 LINK, PB5 RS232,
+ * PC10 POWER (POWER/ALARM's green half), PC11 RS485, PC12 USB. */
+static const struct { uint8_t port, pin; } leds[LED_COUNT] = {
+    {0, 15}, {1, 3}, {1, 4}, {1, 5}, {2, 10}, {2, 11}, {2, 12}};
 
 void board_led(int led, bool on) {
     if (led >= 0 && led < LED_COUNT) pin_write(leds[led].port, leds[led].pin, !on);

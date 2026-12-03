@@ -17,6 +17,7 @@
 #include "auth.h"
 #include "rng.h"
 #include "wipe.h"
+#include "blink.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -87,8 +88,10 @@ static void web_changed(void) {
 }
 
 /* The LEDs: WiFi is lit once up, off with no network set, and blinks (2 Hz) while the module
- * starts, joins or restarts; LINK while a Modbus TCP client is connected; ALARM after 3
- * timeouts in a row. */
+ * starts, joins or restarts; LINK while a Modbus TCP client is connected. POWER/ALARM is green,
+ * or red instead after 3 timeouts in a row (the gateway alarm). RS485 flashes once per reply
+ * from the controller and is lit steady during the alarm. USB and RS232 stay off (unused). */
+static blink_t rs485_blink;           /* zeroed: as blink_init(&rs485_blink, 0), the replies at start */
 static void leds(uint32_t now) {
     net_status_t ns;
     net_status(&net, &ns);
@@ -101,7 +104,12 @@ static void leds(uint32_t now) {
     uint8_t ncl;
     gateway_stats(&g, &ncl);
     board_led(LED_LINK, ncl > 0);
-    board_led(LED_ALARM, gateway_alarm());
+    bool alarm = gateway_alarm();
+    board_led(alarm ? LED_POWER : LED_ALARM, false);   /* the lit half goes out first: never both */
+    board_led(alarm ? LED_ALARM : LED_POWER, true);
+    board_led(LED_RS485, blink_update(&rs485_blink, g.replies, now) || alarm);
+    board_led(LED_USB, false);
+    board_led(LED_RS232, false);
 }
 
 /* ------------------------------------------------------------- commands -- */
