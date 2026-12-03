@@ -116,6 +116,21 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
  <section id="s-wifi" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>WiFi</h2><p class="say" id="wf-say"></p></div>
   <dl class="facts" id="wf-facts"></dl>
   <p class="hint">The network name and password are set over USB with <code>wifi</code>, so a mistake on this page cannot take the gateway off the network.</p></section>
+ <section id="s-mqtt" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>MQTT</h2><p class="say" id="mq-say"></p></div>
+  <dl class="facts" id="mq-facts"></dl>
+  <h3>Broker</h3><form id="f-mqtt" data-post="settings">
+   <div class="grid-f">
+    <label>Broker host name or address<input name="mqtt_host" maxlength="64" spellcheck="false" autocomplete="off"><span class="sub">Empty turns MQTT and polling off.</span></label>
+    <label>Port<input name="mqtt_port" type="number" min="1" max="65535" required></label>
+    <label>Username<input name="mqtt_user" maxlength="64" spellcheck="false" autocomplete="off"><span class="sub">Empty for none.</span></label>
+    <label>Broker password<input name="mqtt_pass" type="password" maxlength="64" autocomplete="new-password"><span class="sub" id="mq-passnote">Leave empty to keep it.</span></label>
+    <label>Discovery prefix<input name="mqtt_prefix" maxlength="32" spellcheck="false" required></label>
+    <label>Poll every, s<input name="poll_s" type="number" min="1" max="3600" required></label>
+    <label>Controller unit<input name="poll_unit" type="number" min="1" max="247" required></label>
+   </div>
+   <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
+   <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
+  <p class="hint">While a broker is set, the gateway reads the controller (two reads, nothing else) and publishes what it reads, with Home Assistant discovery. Nothing from MQTT reaches the controller. MQTT is not encrypted here: use a broker on a network you trust.</p></section>
  <section id="s-writers" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Write access</h2><p class="say" id="wr-say"></p></div>
   <form id="f-writers" data-post="settings">
    <div class="grid-f"><label class="wide">Addresses and subnets that may write, one per line<textarea name="writers" rows="6" placeholder="192.0.2.10&#10;192.0.2.0/24" spellcheck="false"></textarea><span class="sub">At most 8. With the list empty, nobody may write. Everyone may read.</span></label></div>
@@ -161,17 +176,18 @@ function facts(id,rows){$(id).replaceChildren(...rows.map(([t,v,sub])=>el("div",
 
 /* ---- state ---- */
 let st=null,cfg=null,lastOk=0,fails=0,pwMem="";
-const ORDER=[["Gateway",["modbus","rs485","wifi"]],["Settings",["writers","password","firmware"]]];
-const NAMES={modbus:"Modbus TCP",rs485:"RS485",wifi:"WiFi",writers:"Write access",password:"Password",firmware:"Firmware"};
+const ORDER=[["Gateway",["modbus","rs485","wifi","mqtt"]],["Settings",["writers","password","firmware"]]];
+const NAMES={modbus:"Modbus TCP",rs485:"RS485",wifi:"WiFi",mqtt:"MQTT",writers:"Write access",password:"Password",firmware:"Firmware"};
 const WIFI={up:"connected",joining:"joining",starting:"starting",restarting:"restarting",off:"off",unset:"no network set"};
 const line=()=>cfg?cfg.rs485_baud+" "+cfg.rs485_format:"";
 function stations(){
  if(!st)return {};
- const w=st.wifi||{},g=st.gw||{},cl=st.clients||[],nw=cfg?cfg.writers.length:0;
+ const w=st.wifi||{},g=st.gw||{},cl=st.clients||[],nw=cfg?cfg.writers.length:0,q=st.mqtt||{};
  return {
   modbus:cl.length?["ok",plural(cl.length,"client","clients")]:["idle","no clients"],
   rs485:st.alarm?["bad","not responding"]:g.requests?["ok",line()]:["idle",line()||"quiet"],
   wifi:w.state==="up"?["ok",w.rssi?w.rssi+" dBm":"connected"]:w.state==="off"||w.state==="unset"?["idle",WIFI[w.state]]:["warn",WIFI[w.state]||w.state],
+  mqtt:!q.on?["idle","off"]:q.up?["ok",q.discovery<q.entities?"discovery "+q.discovery+"/"+q.entities:"connected"]:[q.why?"warn":"idle",q.why||q.state],
   writers:nw?["ok",plural(nw,"entry","entries")]:["idle","nobody"],
   password:st.pw?["ok","set"]:["warn","not set"],
   firmware:["ok",st.fw]};
@@ -197,6 +213,8 @@ function draw(){
  const faults=[];
  if(st.alarm)faults.push(["rs485","RS485 not responding"]);
  if(w.state!=="up")faults.push(["wifi","WiFi "+(WIFI[w.state]||w.state)]);
+ const q=st.mqtt||{},qp=q.poll||{};
+ if(q.on&&!q.up&&q.why)faults.push(["mqtt","MQTT: "+q.why]);
  if(!st.pw)faults.push(["password","No web password"]);
  const v=$("verdict");
  if(stale){v.textContent="Not responding";$("vsub").textContent="No answer for "+dur(Math.round((Date.now()-lastOk)/1000))+". The readings below are old."}
@@ -216,6 +234,13 @@ function draw(){
  /* WiFi */
  $("wf-say").textContent=w.state==="up"?"Connected. Signal "+(w.rssi?w.rssi+" dBm":"not known")+".":"WiFi is "+(WIFI[w.state]||w.state)+".";
  facts("wf-facts",[["State",WIFI[w.state]||w.state],["Signal",w.rssi?w.rssi+" dBm":"–"],["Address",w.ip||"–"],["Module restarts",num(w.restarts)]]);
+ /* MQTT */
+ $("mq-say").textContent=!q.on?"Off. Set a broker below, or over USB with mqtt.":
+  q.up?"Connected to "+q.broker+". "+(q.discovery<q.entities?"Sending discovery: "+q.discovery+" of "+q.entities+".":"Home Assistant has all "+q.entities+" entities."):
+  "Not connected"+(q.why?": "+q.why:"")+". "+(q.retry?"Next try in "+dur(q.retry)+".":"Now: "+q.state+".");
+ facts("mq-facts",[["State",q.up?"connected":q.on?q.state:"off"],["Broker",q.on?q.broker+":"+q.port:"–",q.on&&q.user?"as "+q.user:null],["Device",q.node||"–","in Home Assistant"],
+  ["Published",num(q.published),plural(q.connects||0,"connect","connects")],["Controller",!qp.on?"not polled":qp.online?"online":qp.known?"offline":"not yet polled"],
+  ["Last good poll",qp.age==null?"never":dur(qp.age)+" ago"],["Failed polls",num(qp.failed)]]);
  /* Write access */
  const nw=cfg?cfg.writers.length:0;
  $("wr-say").textContent=nw?plural(nw,"entry","entries")+" may write. Everyone else may read.":"Nobody may write. Every client may read.";
@@ -235,6 +260,8 @@ function fill(){
  if(!cfg)return;
  const fl=$("f-line");for(const n of ["rs485_baud","rs485_format","rs485_timeout_ms","rs485_turn_ms"])if(document.activeElement!==fl[n])fl[n].value=cfg[n];
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
+ const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
+ $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";
 }
 
 /* ---- API ---- */
@@ -254,7 +281,7 @@ for(const f of document.querySelectorAll("form[data-post]"))f.addEventListener("
  try{
   const r=await fetch("api/"+f.dataset.post,{method:"POST",body}),j=await r.json().catch(()=>({}));
   if(r.ok){pwMem=f.dataset.post==="password"?f.new.value:f.password.value;m.textContent="Saved.";m.className="msg ok";
-   if(f.dataset.post==="password")f.reset();else f.password.value="";cfg=await get("api/settings");fill();route()}
+   if(f.dataset.post==="password")f.reset();else f.password.value="";if(f.mqtt_pass)f.mqtt_pass.value="";cfg=await get("api/settings");fill();route()}
   else{m.textContent=j.error||("Not saved ("+r.status+").");m.className="msg bad";if(r.status===403||r.status===429){f.password.value="";pwMem=""}}
  }catch(e){m.textContent="No answer from the gateway. Not saved.";m.className="msg bad"}
  f.busy=false;b.disabled=false;draw();

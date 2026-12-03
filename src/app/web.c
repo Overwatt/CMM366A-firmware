@@ -16,15 +16,19 @@
 #include "web_page.h"
 #include "wipe.h"
 
-#define REPLY_MAX   1600         /* the longest reply but the page: /api/status */
+#define REPLY_MAX   1600         /* the longest reply but the page: /api/status, at most about
+                                    1210 bytes with the MQTT block (net.h's NET_BROKER_KEEP leaves
+                                    room for one) */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
-/* Send-queue room the page leaves for Modbus replies: 4 clients' replies of up to 260 bytes,
- * with net's record headers. Without it the page fills the queue and the gateway, finding no
- * room for a reply, closes its client. */
-#define RESERVE     1280
+/* Send-queue room the page leaves for Modbus replies (net.h's NET_RESERVE). Without it the page
+ * fills the queue and the gateway, finding no room for a reply, closes its client. */
+#define RESERVE     NET_RESERVE
 
 static net_t *w_net;
 static cfg_t *w_cfg;
+static const mqtt_t *w_mq;
+static const poll_t *w_pl;
+static const ha_t *w_ha;
 static void (*w_changed)(void);
 static auth_guard_t guard;
 static uint32_t now;
@@ -76,6 +80,35 @@ static const char *wifi_state(const net_status_t *s) {
     }
 }
 
+/* The status's MQTT block: the session, the broker (shown here, never in the console's status),
+ * discovery, and polling. */
+static size_t mqtt_json(char *out, size_t cap, size_t at) {
+    uint32_t t = board_ms();
+    mqtt_status_t s;
+    mqtt_status(w_mq, t, &s);
+    bool up = s.state == MQTT_UP;
+    at = put(out, cap, at, ",\"mqtt\":{\"on\":%s,\"up\":%s,\"state\":", w_cfg->mqtt_host[0] ? "true" : "false",
+             up ? "true" : "false");
+    at = put_str(out, cap, at, s.state == MQTT_WAIT && !w_mq->link ? "waiting for WiFi" : mqtt_state_text(s.state));
+    at = put(out, cap, at, ",\"why\":");
+    at = put_str(out, cap, at, mqtt_why_text(s.why));
+    at = put(out, cap, at, ",\"retry\":%lu,\"broker\":", (unsigned long)(s.retry_ms + 999) / 1000);
+    at = put_str(out, cap, at, w_cfg->mqtt_host);
+    at = put(out, cap, at, ",\"port\":%u,\"user\":", w_cfg->mqtt_port);
+    at = put_str(out, cap, at, w_cfg->mqtt_user);
+    at = put(out, cap, at, ",\"node\":");
+    at = put_str(out, cap, at, w_ha->node);
+    at = put(out, cap, at, ",\"published\":%lu,\"connects\":%lu,\"discovery\":%u,\"entities\":%u,"
+             "\"poll\":{\"on\":%s,\"online\":%s,\"known\":%s,\"age\":",
+             (unsigned long)s.published, (unsigned long)s.connects,
+             up ? (w_ha->next < HA_ENTITIES ? w_ha->next : HA_ENTITIES) : 0, HA_ENTITIES, w_pl->on ? "true" : "false",
+             w_pl->have && w_pl->online ? "true" : "false",
+             w_pl->have || w_pl->fails >= POLL_OFFLINE_AFTER ? "true" : "false");
+    if (w_pl->have) at = put(out, cap, at, "%lu", (unsigned long)((t - w_pl->t_good) / 1000));
+    else at = put(out, cap, at, "null");
+    return put(out, cap, at, ",\"failed\":%lu}}", (unsigned long)w_pl->failed);
+}
+
 static void status_json(void *ctx, char *out, size_t cap) {
     (void)ctx;
     net_status_t ns;
@@ -106,7 +139,9 @@ static void status_json(void *ctx, char *out, size_t cap) {
         at = put(out, cap, at, ",\"write\":%s}", w ? "true" : "false");
         first = false;
     }
-    put(out, cap, at, "]}");
+    at = put(out, cap, at, "]");
+    at = mqtt_json(out, cap, at);
+    put(out, cap, at, "}");
 }
 
 static const char *const FORMATS[] = {"8N1", "8E1", "8O1", "8N2"};
@@ -121,10 +156,16 @@ static void settings_json(void *ctx, char *out, size_t cap) {
         at = put(out, cap, at, "%s", i ? "," : "");
         at = put_str(out, cap, at, t);
     }
-    put(out, cap, at, "],\"rs485_baud\":%lu,\"rs485_format\":\"%s\",\"rs485_timeout_ms\":%u,\"rs485_turn_ms\":%u,"
-        "\"mbtcp_port\":%u,\"http_port\":%u,\"pw\":%s}",
-        (unsigned long)w_cfg->rs485_baud, FORMATS[w_cfg->rs485_format & 3], w_cfg->rs485_timeout_ms,
-        w_cfg->rs485_turn_ms, w_cfg->mbtcp_port, w_cfg->http_port, auth_is_set(w_cfg->web_hash) ? "true" : "false");
+    at = put(out, cap, at, "],\"rs485_baud\":%lu,\"rs485_format\":\"%s\",\"rs485_timeout_ms\":%u,\"rs485_turn_ms\":%u,"
+             "\"mbtcp_port\":%u,\"http_port\":%u,\"pw\":%s,\"mqtt_host\":",
+             (unsigned long)w_cfg->rs485_baud, FORMATS[w_cfg->rs485_format & 3], w_cfg->rs485_timeout_ms,
+             w_cfg->rs485_turn_ms, w_cfg->mbtcp_port, w_cfg->http_port, auth_is_set(w_cfg->web_hash) ? "true" : "false");
+    at = put_str(out, cap, at, w_cfg->mqtt_host);
+    at = put(out, cap, at, ",\"mqtt_port\":%u,\"mqtt_user\":", w_cfg->mqtt_port);
+    at = put_str(out, cap, at, w_cfg->mqtt_user);
+    at = put(out, cap, at, ",\"mqtt_pass_set\":%s,\"mqtt_prefix\":", w_cfg->mqtt_pass[0] ? "true" : "false");
+    at = put_str(out, cap, at, w_cfg->mqtt_prefix);
+    put(out, cap, at, ",\"poll_s\":%u,\"poll_unit\":%u}", w_cfg->poll_s, w_cfg->poll_unit);
 }
 
 static int fail(char *out, size_t cap, int code, const char *msg) {
@@ -165,19 +206,24 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     (void)ctx;
     int c = check(r, out, cap);
     if (c) return c;
-    static const char *const names[] = {"writers", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms"};
+    static const char *const names[] = {"writers", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
+                                        "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll_s",
+                                        "poll_unit"};
     static cfg_t t;                                     /* static: cfg_t is large for the stack */
     t = *w_cfg;
     bool any = false;
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-        char v[ACL_TEXT], err[120];
+        char v[ACL_TEXT], err[160];
         if (!http_form_get(r, names[i], v, sizeof v)) continue;
-        if (!cfg_set(&t, names[i], v, err, sizeof err)) { wipe(&t, sizeof t); return fail(out, cap, 400, err); }
+        if (!strcmp(names[i], "mqtt_pass") && !v[0]) continue;   /* an empty box keeps the password */
+        bool ok = cfg_set(&t, names[i], v, err, sizeof err);
+        wipe(v, sizeof v);                              /* it may hold the MQTT password */
+        if (!ok) { wipe(&t, sizeof t); return fail(out, cap, 400, err); }
         any = true;
     }
     if (!any) { wipe(&t, sizeof t); return fail(out, cap, 400, "Nothing to change."); }
     int code = save_and_apply(&t, out, cap);
-    wipe(&t, sizeof t);                                 /* it held the WiFi password */
+    wipe(&t, sizeof t);                                 /* it held the WiFi and MQTT passwords */
     return code;
 }
 
@@ -208,9 +254,12 @@ static http_app_t app = {status_json, settings_json, post_settings, post_passwor
 
 /* ------------------------------------------------------------ clients -- */
 
-void web_init(net_t *net, cfg_t *cfg, void (*changed)(void)) {
+void web_init(net_t *net, cfg_t *cfg, const mqtt_t *mq, const poll_t *pl, const ha_t *ha, void (*changed)(void)) {
     w_net = net;
     w_cfg = cfg;
+    w_mq = mq;
+    w_pl = pl;
+    w_ha = ha;
     w_changed = changed;
     memset(&guard, 0, sizeof guard);
     memset(wc, 0, sizeof wc);
