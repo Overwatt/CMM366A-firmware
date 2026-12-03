@@ -238,5 +238,9 @@ All Python standard library only:
 
 ## Licence
 
-Not chosen yet. The Modbus, ACL and SHA-256 code and the page's design come from Stopbit
-(Apache-2.0); those files say so at the top.
+Apache License 2.0: see [LICENSE](LICENSE).
+
+The Modbus, ACL, address and SHA-256 code and the page's design come from
+[Overwatt/stopbit](https://github.com/Overwatt/stopbit), also Apache-2.0; those files say so at
+the top. The build fetches CMSIS (Apache-2.0) and TinyUSB (MIT) at configure time; they are not
+in this repository, and the firmware binary includes parts of both under their own licences.
