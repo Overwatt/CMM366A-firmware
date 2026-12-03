@@ -10,12 +10,16 @@
 #include "mqtt.h"
 #include "net.h"
 #include "poll.h"
+#include "relay.h"
 
 #define WEB_CLIENTS 4            /* at once; a 5th is closed */
 
 /* cfg: the settings in effect, changed in place after a good POST and saved; changed() then
- * applies them live (gateway, RS485 line, MQTT). mq, pl, ha: read for the status. */
-void web_init(net_t *net, cfg_t *cfg, const mqtt_t *mq, const poll_t *pl, const ha_t *ha, void (*changed)(void));
+ * applies them live (gateway, the controller's line, MQTT, the relay's control). mq, pl, ha,
+ * relay: read for the status. relay_switch: POST /api/relay's switch (main's; RELAY_DONE or
+ * RELAY_REFUSED). */
+void web_init(net_t *net, cfg_t *cfg, const mqtt_t *mq, const poll_t *pl, const ha_t *ha, const relay_t *relay,
+              void (*changed)(void), int (*relay_switch)(bool on));
 void web_data(uint16_t rport, const uint8_t *d, size_t n, uint32_t now_ms);
 void web_closed(uint16_t rport);
 void web_poll(uint32_t now_ms);

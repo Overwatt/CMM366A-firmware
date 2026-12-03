@@ -132,6 +132,16 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
   <p class="hint">While a broker is set, the gateway reads the controller (two reads, nothing else) and publishes what it reads, with Home Assistant discovery. Nothing from MQTT reaches the controller. MQTT is not encrypted here: use a broker on a network you trust.</p></section>
+ <section id="s-relay" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Relay</h2><p class="say" id="rl-say"></p></div>
+  <dl class="facts" id="rl-facts"></dl>
+  <form id="f-relay" data-post="relay" hidden><h3>Switch</h3>
+   <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
+   <div class="acts"><button class="primary" name="state" value="on">Switch on</button><button name="state" value="off">Switch off</button><p class="msg" role="status"></p></div></form>
+  <h3>Relay control</h3><form id="f-relayc" data-post="settings">
+   <div class="grid-f"><label>Relay control<select name="relay_control"><option value="off">Off: never driven</option><option value="on">On: switched here, in Home Assistant and over USB</option></select></label></div>
+   <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
+   <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
+  <p class="hint">Terminals 5 NO, 6 COM, 7 NC, rated 1 A at 30 V DC: switch a contactor's coil or a charger's enable input, not mains. The relay is off after every start and during a firmware update; wire a charger through NC to keep it charging then.</p></section>
  <section id="s-writers" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Write access</h2><p class="say" id="wr-say"></p></div>
   <form id="f-writers" data-post="settings">
    <div class="grid-f"><label class="wide">Addresses and subnets that may write, one per line<textarea name="writers" rows="6" placeholder="192.0.2.10&#10;192.0.2.0/24" spellcheck="false"></textarea><span class="sub">At most 8. With the list empty, nobody may write. Everyone may read.</span></label></div>
@@ -177,8 +187,8 @@ function facts(id,rows){$(id).replaceChildren(...rows.map(([t,v,sub])=>el("div",
 
 /* ---- state ---- */
 let st=null,cfg=null,lastOk=0,fails=0,pwMem="";
-const ORDER=[["Gateway",["modbus","rs485","wifi","mqtt"]],["Settings",["writers","password","firmware"]]];
-const NAMES={modbus:"Modbus TCP",rs485:"Controller line",wifi:"WiFi",mqtt:"MQTT",writers:"Write access",password:"Password",firmware:"Firmware"};
+const ORDER=[["Gateway",["modbus","rs485","wifi","mqtt","relay"]],["Settings",["writers","password","firmware"]]];
+const NAMES={modbus:"Modbus TCP",rs485:"Controller line",wifi:"WiFi",mqtt:"MQTT",relay:"Relay",writers:"Write access",password:"Password",firmware:"Firmware"};
 const WIFI={up:"connected",joining:"joining",starting:"starting",restarting:"restarting",off:"off",unset:"no network set"};
 const line=()=>cfg?cfg.rs485_baud+" "+cfg.rs485_format:"";
 const port=()=>((st&&st.gw&&st.gw.line)||(cfg&&cfg.line)||"rs485").toUpperCase();
@@ -190,6 +200,7 @@ function stations(){
   rs485:st.alarm?["bad","not responding"]:g.requests?["ok",port()+" "+line()]:["idle",cfg?port()+" "+line():"quiet"],
   wifi:w.state==="up"?["ok",w.rssi?w.rssi+" dBm":"connected"]:w.state==="off"||w.state==="unset"?["idle",WIFI[w.state]]:["warn",WIFI[w.state]||w.state],
   mqtt:!q.on?["idle","off"]:q.up?["ok",q.discovery<q.entities?"discovery "+q.discovery+"/"+q.entities:"connected"]:[q.why?"warn":"idle",q.why||q.state],
+  relay:!st.relay||!st.relay.control?["idle","not in use"]:st.relay.on?["ok","on"]:["idle","off"],
   writers:nw?["ok",plural(nw,"entry","entries")]:["idle","nobody"],
   password:st.pw?["ok","set"]:["warn","not set"],
   firmware:["ok",st.fw]};
@@ -251,10 +262,15 @@ function draw(){
  $("fw-say").textContent="Version "+st.fw+", running for "+dur(st.up)+".";
  facts("fw-facts",[["Version",st.fw],["Up",dur(st.up)]]);
  $("nopw").hidden=!!st.pw;
+ /* Relay */
+ const rly=st.relay||{};
+ $("rl-say").textContent=!rly.control?"Not in use: the relay is never driven while relay control is off.":"The relay is "+(rly.on?"on":"off")+". It is off after every start.";
+ facts("rl-facts",[["State",!rly.control?"not in use":rly.on?"on":"off",rly.control?(rly.on?"NO closed":"NC closed"):null],["Control",rly.control?"on":"off"],["Terminals","5 NO, 6 COM, 7 NC","1 A at 30 V DC"]]);
+ $("f-relay").hidden=!rly.control;/* the switch only while relay control is on */
  for(const f of document.querySelectorAll("form[data-post]")){
-  if(f.busy)continue;/* its POST is in flight: its button stays disabled */
+  if(f.busy)continue;/* its POST is in flight: its buttons stay disabled */
   for(const e of f.elements)if(e.tagName!=="BUTTON")e.disabled=!st.pw;
-  f.querySelector("button").disabled=!st.pw;
+  for(const b of f.querySelectorAll("button"))b.disabled=!st.pw;
   const m=f.querySelector(".msg");if(!st.pw){m.textContent="Set a web password over USB first: webpass";m.className="msg"}else if(m.textContent.startsWith("Set a web"))m.textContent="";
  }
 }
@@ -264,6 +280,7 @@ function fill(){
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
  const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
  $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";
+ const rc=$("f-relayc").relay_control;if(document.activeElement!==rc)rc.value=cfg.relay_control;
 }
 
 /* ---- API ---- */
@@ -276,18 +293,21 @@ async function poll(){
 for(const f of document.querySelectorAll("form[data-post]"))f.addEventListener("submit",async ev=>{
  ev.preventDefault();
  if(f.busy)return;
- const m=f.querySelector(".msg"),b=f.querySelector("button"),body=new URLSearchParams();
- for(const e of f.elements)if(e.name)body.append(e.name,e.name==="writers"?e.value.split(/[\s,]+/).filter(Boolean).join(", "):e.value);
+ const act=f.dataset.post==="relay",m=f.querySelector(".msg"),bs=[...f.querySelectorAll("button")],body=new URLSearchParams();
+ for(const e of f.elements)if(e.name&&e.tagName!=="BUTTON")body.append(e.name,e.name==="writers"?e.value.split(/[\s,]+/).filter(Boolean).join(", "):e.value);
+ if(ev.submitter&&ev.submitter.name)body.append(ev.submitter.name,ev.submitter.value);
  if(f.new&&f.new.value!==f.new2.value){m.textContent="The new passwords differ.";m.className="msg bad";return}
- f.busy=true;b.disabled=true;m.textContent="Saving…";m.className="msg";
+ f.busy=true;for(const b of bs)b.disabled=true;m.textContent=act?"Switching…":"Saving…";m.className="msg";
  try{
   const r=await fetch("api/"+f.dataset.post,{method:"POST",body}),j=await r.json().catch(()=>({}));
-  if(r.ok){pwMem=f.dataset.post==="password"?f.new.value:f.password.value;m.textContent="Saved.";m.className="msg ok";
-   if(f.dataset.post==="password")f.reset();else f.password.value="";if(f.mqtt_pass)f.mqtt_pass.value="";cfg=await get("api/settings");fill();route()}
-  else{m.textContent=j.error||("Not saved ("+r.status+").");m.className="msg bad";if(r.status===403||r.status===429){f.password.value="";pwMem=""}}
- }catch(e){m.textContent="No answer from the gateway. Not saved.";m.className="msg bad"}
- f.busy=false;b.disabled=false;draw();
+  if(r.ok){pwMem=f.dataset.post==="password"?f.new.value:f.password.value;m.textContent=act?(j.on?"Switched on.":"Switched off."):"Saved.";m.className="msg ok";
+   if(f.dataset.post==="password")f.reset();else f.password.value="";if(f.mqtt_pass)f.mqtt_pass.value="";
+   if(!act){cfg=await get("api/settings");fill()}st=await get("api/status");route()}
+  else{m.textContent=j.error||((act?"Not switched (":"Not saved (")+r.status+").");m.className="msg bad";if(r.status===403||r.status===429){f.password.value="";pwMem=""}}
+ }catch(e){m.textContent="No answer from the gateway. "+(act?"Not switched.":"Not saved.");m.className="msg bad"}
+ f.busy=false;for(const b of bs)b.disabled=false;draw();
 });
+$("f-relay").addEventListener("keydown",ev=>{if(ev.key==="Enter"&&ev.target.tagName==="INPUT")ev.preventDefault()});
 addEventListener("hashchange",route);
 poll();setInterval(poll,5000);
 </script>

@@ -221,6 +221,9 @@ size_t http_respond(const http_app_t *app, const http_req_t *r, char *out, size_
     } else if (strcmp(r->path, "/api/password") == 0) {
         if (!post) return json_reply(out, outlen, 405, "{\"ok\":false,\"error\":\"method not allowed\"}");
         code = app->post_password(app->ctx, r, scratch, sizeof scratch);
+    } else if (strcmp(r->path, "/api/relay") == 0 && app->post_relay) {
+        if (!post) return json_reply(out, outlen, 405, "{\"ok\":false,\"error\":\"method not allowed\"}");
+        code = app->post_relay(app->ctx, r, scratch, sizeof scratch);
     } else {
         return json_reply(out, outlen, 404, "{\"ok\":false,\"error\":\"not found\"}");
     }

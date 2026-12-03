@@ -17,7 +17,8 @@
 #include "wipe.h"
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status, at most about
-                                    1230 bytes with the MQTT block (net.h's NET_BROKER_KEEP leaves
+                                    1270 bytes with the MQTT
+                                    and relay blocks (net.h's NET_BROKER_KEEP leaves
                                     room for one) */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
 /* Send-queue room the page leaves for Modbus replies (net.h's NET_RESERVE). Without it the page
@@ -29,6 +30,8 @@ static cfg_t *w_cfg;
 static const mqtt_t *w_mq;
 static const poll_t *w_pl;
 static const ha_t *w_ha;
+static const relay_t *w_relay;
+static int (*w_relay_switch)(bool on);
 static void (*w_changed)(void);
 static auth_guard_t guard;
 static uint32_t now;
@@ -142,7 +145,8 @@ static void status_json(void *ctx, char *out, size_t cap) {
         at = put(out, cap, at, ",\"write\":%s}", w ? "true" : "false");
         first = false;
     }
-    at = put(out, cap, at, "]");
+    at = put(out, cap, at, "],\"relay\":{\"control\":%s,\"on\":%s}", w_relay->control ? "true" : "false",
+             w_relay->on ? "true" : "false");
     at = mqtt_json(out, cap, at);
     put(out, cap, at, "}");
 }
@@ -169,7 +173,8 @@ static void settings_json(void *ctx, char *out, size_t cap) {
     at = put_str(out, cap, at, w_cfg->mqtt_user);
     at = put(out, cap, at, ",\"mqtt_pass_set\":%s,\"mqtt_prefix\":", w_cfg->mqtt_pass[0] ? "true" : "false");
     at = put_str(out, cap, at, w_cfg->mqtt_prefix);
-    put(out, cap, at, ",\"poll_s\":%u,\"poll_unit\":%u}", w_cfg->poll_s, w_cfg->poll_unit);
+    put(out, cap, at, ",\"poll_s\":%u,\"poll_unit\":%u,\"relay_control\":\"%s\"}", w_cfg->poll_s, w_cfg->poll_unit,
+        w_cfg->relay_control == CFG_RELAY_ON ? "on" : "off");
 }
 
 static int fail(char *out, size_t cap, int code, const char *msg) {
@@ -212,7 +217,7 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     if (c) return c;
     static const char *const names[] = {"writers", "line", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
                                         "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll_s",
-                                        "poll_unit"};
+                                        "poll_unit", "relay_control"};
     static cfg_t t;                                     /* static: cfg_t is large for the stack */
     t = *w_cfg;
     bool any = false;
@@ -254,17 +259,34 @@ static int post_password(void *ctx, const http_req_t *r, char *out, size_t cap) 
     return code;
 }
 
-static http_app_t app = {status_json, settings_json, post_settings, post_password, web_page, WEB_PAGE_LEN, NULL};
+/* POST /api/relay: state=on|off. The password first, as every POST; then the relay's rules. */
+static int post_relay(void *ctx, const http_req_t *r, char *out, size_t cap) {
+    (void)ctx;
+    int c = check(r, out, cap);
+    if (c) return c;
+    char v[8] = "";
+    http_form_get(r, "state", v, sizeof v);
+    bool on = !strcmp(v, "on");
+    if (!on && strcmp(v, "off")) return fail(out, cap, 400, "state: on or off");
+    if (!w_relay_switch || w_relay_switch(on) != RELAY_DONE) return fail(out, cap, 409, "Relay control is off.");
+    put(out, cap, 0, "{\"ok\":true,\"on\":%s}", w_relay->on ? "true" : "false");
+    return 200;
+}
+
+static http_app_t app = {status_json, settings_json, post_settings, post_password, web_page, WEB_PAGE_LEN, NULL, post_relay};
 
 /* ------------------------------------------------------------ clients -- */
 
-void web_init(net_t *net, cfg_t *cfg, const mqtt_t *mq, const poll_t *pl, const ha_t *ha, void (*changed)(void)) {
+void web_init(net_t *net, cfg_t *cfg, const mqtt_t *mq, const poll_t *pl, const ha_t *ha, const relay_t *relay,
+              void (*changed)(void), int (*relay_switch)(bool on)) {
     w_net = net;
     w_cfg = cfg;
     w_mq = mq;
     w_pl = pl;
     w_ha = ha;
+    w_relay = relay;
     w_changed = changed;
+    w_relay_switch = relay_switch;
     memset(&guard, 0, sizeof guard);
     memset(wc, 0, sizeof wc);
 }

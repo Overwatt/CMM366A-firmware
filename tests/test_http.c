@@ -185,6 +185,16 @@ int main(void)
     n = http_respond(&app2, &p, out, sizeof out, &body, &bl);   /* roomy out: whole body */
     expect_prefix("HTTP/1.1 200 OK\r\n"); assert(n > 1500);
 
+    /* /api/relay: 404 without a handler (the struct's last member); with one, POST only.
+     * The stub post_password (429) stands in for the handler. */
+    respond(&APP, "POST /api/relay HTTP/1.1\r\nContent-Length: 3\r\n\r\nx=1", &body, &bl);
+    expect_prefix("HTTP/1.1 404 Not Found\r\n");
+    http_app_t app_relay = APP; app_relay.post_relay = post_password;
+    respond(&app_relay, "POST /api/relay HTTP/1.1\r\nContent-Length: 3\r\n\r\nx=1", &body, &bl);
+    expect_prefix("HTTP/1.1 429 Too Many Requests\r\n");
+    respond(&app_relay, "GET /api/relay HTTP/1.1\r\n\r\n", &body, &bl);
+    expect_prefix("HTTP/1.1 405 Method Not Allowed\r\n");
+
     puts("http: ok");
     return 0;
 }

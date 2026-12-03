@@ -28,6 +28,9 @@ typedef struct {
     int  (*post_password)(void *ctx, const http_req_t *r, char *out, size_t outlen);
     const uint8_t *page; size_t page_len;                         /* gzip'd index.html */
     void *ctx;
+    /* POST /api/relay, as post_settings (last, so initializers without it stay valid; NULL:
+     * /api/relay is 404). */
+    int  (*post_relay)(void *ctx, const http_req_t *r, char *out, size_t outlen);
 } http_app_t;
 /* Build the whole reply into out (headers + body), except for GET / where only the headers go
  * into out and *body and *body_len point at the page (sent after). Returns the header+body length. */
