@@ -228,8 +228,9 @@ Seen later that night with our own firmware driving the module (`net`):
   takes 4; it closed the 5th as designed. So a 6th client times out rather than being refused.
 - **A browser's request (about 500 bytes with its headers) comes in one SOCKET event.** curl's
   is under 100 bytes. Anything that holds a client's first bytes must take a whole event.
-- The module echoes every command line, the WiFi password in `AT+WJAP=` included. The console's
-  `modlog` hides those lines; nothing else may log the module's bytes.
+- The module echoes every command line, the WiFi password in `AT+WJAP=` included. The debug
+  build's `modlog` hides it as it records (and keeps client data only as its length, since the
+  page's requests carry the web passwords); nothing else may log the module's bytes.
 
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 

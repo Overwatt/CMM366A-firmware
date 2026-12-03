@@ -19,4 +19,5 @@ t at     -Isrc/lib -Isrc/app tests/test_at.c src/app/at.c src/lib/ip4.c
 t net    -Isrc/lib -Isrc/app tests/test_net.c src/app/net.c src/app/at.c src/lib/ip4.c
 t auth   -Isrc/lib -Isrc/app tests/test_auth.c src/app/auth.c src/lib/sha256.c
 t http   -Isrc/lib -Isrc/app tests/test_http.c src/app/http.c
+t modlog -Isrc/lib -Isrc/app tests/test_modlog.c src/app/modlog.c src/app/at.c src/lib/ip4.c
 exit $fail

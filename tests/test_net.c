@@ -1176,11 +1176,11 @@ static void t_parser_guard(void)
     up();
     outs("\r\n+CIPEVENT:SOCKET,0,40001,500,abc");
     run(1);
-    CHECK(net.rx.want > 0);
+    CHECK(net.rx.want > 0 && net_rx_in_data(&net));
     run(999);
     CHECK(net.rx.want > 0 && st().cmd_errors == 0);
     run(1);
-    CHECK(net.rx.want == 0 && st().cmd_errors == 1);
+    CHECK(net.rx.want == 0 && !net_rx_in_data(&net) && st().cmd_errors == 1);
     conn(40001); run(2);
     CHECK(st().clients == 1 && evcount("data") == 0);
 }

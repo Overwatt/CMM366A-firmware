@@ -52,6 +52,8 @@ size_t net_room(const net_t *n);                      /* bytes net_send would ta
 void   net_close(net_t *n, uint16_t rport);           /* after its queued data has gone */
 void   net_status(const net_t *n, net_status_t *s);
 int    net_kind(const net_t *n, uint16_t rport);
+/* The AT parser is inside a DATA payload (the debug build's module trace follows it). */
+bool   net_rx_in_data(const net_t *n);
 
 /* ---- Private: the fields below are for net.c only. ---- */
 struct net_client {

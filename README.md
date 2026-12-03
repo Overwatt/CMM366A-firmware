@@ -19,7 +19,8 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
   nobody may write. Others get exception 01, and the request never reaches RS485.
 - **The firmware sends no Modbus requests of its own.** It only passes on what clients ask.
 - The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
-- The WiFi password and the web password are never shown, by the console or the page.
+- The WiFi password and the web password are never shown, by the console or the page. A debug
+  build's `modlog` never holds them either: it hides them as it records the module's bytes.
 - A generator can start. Point write tests at a test device, never at a live controller.
 
 ## Build
@@ -30,6 +31,9 @@ Needs CMake, Ninja and the Arm GNU toolchain (15.3; `cmake/gcc-arm-none-eabi.cma
     cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/gcc-arm-none-eabi.cmake
     ninja -C build                    # build/cmm366a.bin, and the bring-up console
     tests/host.sh                     # the unit tests, on the computer (ASan, UBSan)
+
+Add `-DFW_DEBUG=ON` to the first line for a debug build: it adds the console commands `modlog`
+and `module off`, and `status` says "debug build".
 
 ## Flash
 
@@ -61,9 +65,14 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
 Other commands: `status` (WiFi, the gateway's counters, the last restart's cause), `show` (the
 settings, never the passwords), `set <name> <value>` (`writers`, `rs485_baud`, `rs485_format`,
 `rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`), `save`,
-`factory` (erase the settings), `reset`, `dfu`, `help`. For debugging: `modlog` (the last 4 KB to
-and from the WiFi module, the WiFi password hidden) and `module off` (cut the module's power; the
-firmware should notice within about 25 s and restart it).
+`factory` (erase the settings), `reset`, `dfu`, `help`.
+
+In a debug build only (see Build): `modlog`, the last 4 KB to and from the WiFi module, and
+`module off`, which cuts the module's power (the firmware should notice within about 25 s and
+restart it). `modlog` hides as it records, so the secrets never enter its memory: the WiFi
+password (in `AT+WJAP=` and the module's echo of it) shows as `<hidden>`, and the data to and
+from clients (the page's requests carry the web passwords) shows only as `<N bytes>`. Commands
+and the module's answers show as they are.
 
 The gateway serves 4 Modbus TCP clients at once and closes a 5th. (The WiFi module itself
 passes on only about 5 clients per port: a 6th connects but its requests never arrive.)

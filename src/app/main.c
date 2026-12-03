@@ -1,6 +1,5 @@
 /* main.c — CMM366A open firmware: start-up and the main loop. */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include "stm32f2xx.h"
 #include "tusb.h"
@@ -17,6 +16,9 @@
 #include "web.h"
 #include "auth.h"
 #include "rng.h"
+#ifdef CMM_DEBUG
+#include "modlog.h"
+#endif
 
 extern uint32_t _sidata, _sdata, _edata, _ebss;
 
@@ -35,53 +37,35 @@ static void apply(void) {
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
 }
 
-/* The last bytes to and from the module, for `modlog` (debugging). A marker byte starts each run
- * in one direction. Lines holding "WJAP=" (the WiFi password) are hidden when printed. */
-#define TRACE 4096
-static uint8_t trace[TRACE];
-static uint32_t trace_n;
-static uint8_t trace_dir;
-static void trace_add(uint8_t dir, const uint8_t *d, size_t n) {
-    if (dir != trace_dir) { trace[trace_n++ % TRACE] = dir; trace_dir = dir; }
-    for (size_t i = 0; i < n; i++) trace[trace_n++ % TRACE] = d[i];
-}
+#ifdef CMM_DEBUG
+/* Debug builds: the last 4 KB to and from the module, for `modlog`. modlog.c scrubs the bytes
+ * as they are recorded (the WiFi password, every send's payload, every client's data), so the
+ * ring never holds a secret. */
+static modlog_t mlog;
+static void modlog_out(void *ctx, const char *s, size_t n) { (void)ctx; console_write(s, n); }
 static void cmd_modlog(int argc, char **argv) {
     (void)argc; (void)argv;
-    uint32_t start = trace_n > TRACE ? trace_n - TRACE : 0;
-    char line[160];
-    size_t k = 0;
-    bool hide = false;
-    for (uint32_t i = start; i < trace_n; i++) {
-        uint8_t c = trace[i % TRACE];
-        char t[8];
-        if (c == 1 || c == 2) { snprintf(t, sizeof t, "\r\n%s ", c == 1 ? "TX" : "RX"); hide = false; }
-        else if (c == '\r') { snprintf(t, sizeof t, "\\r"); hide = false; }
-        else if (c == '\n') { snprintf(t, sizeof t, "\\n"); hide = false; }
-        else if (hide) t[0] = 0;
-        else if (c >= 0x20 && c < 0x7F) { t[0] = (char)c; t[1] = 0; }
-        else snprintf(t, sizeof t, "\\x%02x", c);
-        size_t tl = strlen(t);
-        if (k + tl >= sizeof line - 10) { console_write(line, k); k = 0; }
-        memcpy(line + k, t, tl);
-        k += tl;
-        if (k >= 5 && !memcmp(line + k - 5, "WJAP=", 5)) {
-            memcpy(line + k, "<hidden>", 8);
-            k += 8;
-            hide = true;
-        }
-    }
-    console_write(line, k);
+    modlog_print(&mlog, modlog_out, NULL);
     console_printf("\r\n");
 }
+#endif
 
 static size_t io_write(void *ctx, const uint8_t *d, size_t n) {
     (void)ctx;
     size_t k = mod_uart_write(d, n);
-    if (k) trace_add(1, d, k);
+#ifdef CMM_DEBUG
+    if (k) modlog_tx(&mlog, d, k);
+#endif
     return k;
 }
 static size_t io_room(void *ctx) { (void)ctx; return mod_uart_room(); }
-static void io_power(void *ctx, bool on) { (void)ctx; board_module_power(on); }
+static void io_power(void *ctx, bool on) {
+    (void)ctx;
+    board_module_power(on);
+#ifdef CMM_DEBUG
+    if (!on) modlog_rx_reset(&mlog);   /* net resets its AT parser with the module off: so does modlog */
+#endif
+}
 static void io_baud(void *ctx, uint32_t baud) { (void)ctx; mod_uart_baud(baud); }
 static void io_data(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8_t *d, size_t n) {
     (void)ctx;
@@ -121,7 +105,12 @@ static void cmd_status(int argc, char **argv) {
     uint32_t s = board_ms() / 1000;
     uint32_t flash = (uint32_t)&_sidata - FLASH_BASE + ((uint32_t)&_edata - (uint32_t)&_sdata);
     uint32_t ram = (uint32_t)&_ebss - SRAM_BASE;
-    console_printf("firmware %s, up %lud %02lu:%02lu:%02lu, last restart: %s\r\n", FW_VERSION,
+#ifdef CMM_DEBUG
+    static const char build[] = " (debug build)";
+#else
+    static const char build[] = "";
+#endif
+    console_printf("firmware %s%s, up %lud %02lu:%02lu:%02lu, last restart: %s\r\n", FW_VERSION, build,
                    (unsigned long)(s / 86400), (unsigned long)(s / 3600 % 24), (unsigned long)(s / 60 % 60),
                    (unsigned long)(s % 60), board_reset_cause());
     console_printf("clock: %s, core %lu MHz\r\n", board_hse_ok() ? "8 MHz crystal" : "internal RC (crystal failed)",
@@ -273,21 +262,6 @@ static void cmd_factory(int argc, char **argv) {
     console_ask("Erase all settings (WiFi, web password, write list)? Type yes: ", false, factory_done);
 }
 
-static void cmd_eeprom(int argc, char **argv) {
-    if (argc < 4 || strcmp(argv[1], "dump")) { console_printf("usage: eeprom dump <addr> <bytes>\r\n"); return; }
-    uint32_t a = strtoul(argv[2], NULL, 0), n = strtoul(argv[3], NULL, 0);
-    if (a >= EEPROM_SIZE || n == 0 || a + n > EEPROM_SIZE) { console_printf("out of range\r\n"); return; }
-    uint8_t buf[32];
-    for (uint32_t off = 0; off < n; off += 32) {
-        uint32_t k = n - off < 32 ? n - off : 32;
-        if (!eeprom_read((uint16_t)(a + off), buf, k)) { console_printf("read failed at 0x%03lx\r\n", (unsigned long)(a + off)); return; }
-        char text[8 + 64 + 3];
-        int t = snprintf(text, sizeof text, "%03lx: ", (unsigned long)(a + off));
-        for (uint32_t i = 0; i < k; i++) t += snprintf(text + t, sizeof text - (size_t)t, "%02x", buf[i]);
-        console_printf("%s\r\n", text);
-    }
-}
-
 static void cmd_dfu(int argc, char **argv) {
     (void)argc; (void)argv;
     console_printf("restarting into the USB bootloader\r\n");
@@ -312,11 +286,13 @@ static void cmd_hang(int argc, char **argv) {     /* test builds only: the watch
 }
 #endif
 
-static void cmd_module(int argc, char **argv) {   /* a fault test: the module loses power */
+#ifdef CMM_DEBUG
+static void cmd_module(int argc, char **argv) {   /* debug builds: a fault test, the module loses power */
     if (argc < 2 || strcmp(argv[1], "off")) { console_printf("usage: module off   (net should restart it)\r\n"); return; }
     board_module_power(false);
     console_printf("module power off; net should notice and restart it\r\n");
 }
+#endif
 
 static const console_cmd_t commands[] = {
 #ifdef TEST_HANG
@@ -328,12 +304,13 @@ static const console_cmd_t commands[] = {
     {"wifi",   "              set the WiFi network and password (asks; no echo)", cmd_wifi},
     {"save",   "              keep the settings after a restart", cmd_save},
     {"factory","              erase all settings (asks)", cmd_factory},
-    {"eeprom", "dump <a> <n>  show EEPROM bytes", cmd_eeprom},
     {"dfu",    "              restart into the USB bootloader (for flashing)", cmd_dfu},
     {"reset",  "              restart", cmd_reset},
-    {"module", "off           cut the module's power (a fault test)", cmd_module},
     {"webpass", "[new|off]    set the web password (or make a random one, or clear it)", cmd_webpass},
-    {"modlog", "              the last bytes to and from the module (passwords hidden)", cmd_modlog},
+#ifdef CMM_DEBUG
+    {"module", "off           DEBUG BUILD: cut the module's power (a fault test)", cmd_module},
+    {"modlog", "              DEBUG BUILD: the last 4 KB to and from the module (secrets and payloads hidden)", cmd_modlog},
+#endif
 };
 
 /* ----------------------------------------------------------------- main -- */
@@ -364,10 +341,15 @@ int main(void) {
         uint8_t buf[256];
         size_t k;
         while ((k = mod_uart_read(buf, sizeof buf)) > 0) {
-            trace_add(2, buf, k);
+#ifdef CMM_DEBUG
+            modlog_rx(&mlog, buf, k);
+#endif
             net_rx(&net, buf, k, board_ms());
         }
         net_poll(&net, board_ms());
+#ifdef CMM_DEBUG
+        if (modlog_rx_in_data(&mlog) && !net_rx_in_data(&net)) modlog_rx_reset(&mlog);   /* net gave up on DATA */
+#endif
         gateway_poll(board_ms());
         web_poll(board_ms());
         leds(board_ms());

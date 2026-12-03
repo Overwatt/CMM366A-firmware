@@ -105,6 +105,10 @@ option(FW_TEST_HANG "Add the console command hang, to test the watchdog (test bu
 if(FW_TEST_HANG)
     target_compile_definitions(cmm366a.elf PRIVATE TEST_HANG)
 endif()
+option(FW_DEBUG "Add the console commands modlog and module off (debug builds only)" OFF)
+if(FW_DEBUG)
+    target_compile_definitions(cmm366a.elf PRIVATE CMM_DEBUG)
+endif()
 target_compile_options(cmm366a.elf PRIVATE -Os -g -Wall -Wextra)
 target_link_options(cmm366a.elf PRIVATE
     -T${CMAKE_SOURCE_DIR}/linker/stm32f205re.ld

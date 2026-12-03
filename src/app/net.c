@@ -744,6 +744,8 @@ void net_status(const net_t *n, net_status_t *s)
     s->no_ssid = !n->ssid[0];
 }
 
+bool net_rx_in_data(const net_t *n) { return n->rx.want != 0; }
+
 int net_kind(const net_t *n, uint16_t rport)
 {
     for (int i = 0; i < NET_CLIENTS; i++)
