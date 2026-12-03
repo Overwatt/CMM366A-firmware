@@ -1,5 +1,6 @@
 /* modlog.c — see modlog.h. Pure C; tests/test_modlog.c. */
 #include "modlog.h"
+#include "net.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -57,6 +58,7 @@ void modlog_tx(modlog_t *m, const uint8_t *d, size_t n)
 {
     if (!n) return;
     if (n >= 8 && !memcmp(d, "AT+WJAP=", 8)) put_str(m, DIR_TX, "AT+WJAP=<hidden>\\r");
+    else if (n >= 14 && !memcmp(d, "AT+CIPSTART=3,", 14)) put_str(m, DIR_TX, "AT+CIPSTART=3,<hidden>\\r");   /* the broker */
     else if (command(d, n)) for (size_t i = 0; i < n; i++) put_byte(m, DIR_TX, d[i]);
     else put_count(m, DIR_TX, (uint32_t)n);
 }
@@ -76,14 +78,17 @@ static bool field(const char **p, const char *end, uint32_t max, uint32_t *v)
     return true;
 }
 
-/* Does the line so far (ending in ',') make a SOCKET header? As at.c's socket_header, server
- * form only (at.c's client_ids is never set). */
+/* Does the line so far (ending in ',') make a SOCKET header? As at.c's socket_header: the
+ * broker's socket (net.h's NET_BROKER_ID) is a tcp_client, SOCKET,<id>,<len>, ; the rest are
+ * the server form SOCKET,<id>,<rport>,<len>, . */
 static bool header(const modlog_t *m, uint32_t *len)
 {
     if (m->ln <= SOCK_LEN || m->ln > MODLOG_HDR || memcmp(m->hdr, SOCK, SOCK_LEN)) return false;
     const char *s = m->hdr + SOCK_LEN, *end = m->hdr + m->ln;
     uint32_t id, rport, n;
-    if (!field(&s, end, 255, &id) || !field(&s, end, 65535, &rport) || !field(&s, end, 65535, &n)) return false;
+    if (!field(&s, end, 255, &id)) return false;
+    if (id != NET_BROKER_ID && !field(&s, end, 65535, &rport)) return false;
+    if (!field(&s, end, 65535, &n)) return false;
     if (s != end || n < 1) return false;
     *len = n;
     return true;

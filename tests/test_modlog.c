@@ -2,6 +2,7 @@
  * ring, however the bytes are split; the scrubber finds the same payloads as at.c. */
 #include "modlog.h"
 #include "at.h"
+#include "net.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +200,19 @@ int main(void)
     clean();
     assert(!strcmp(text, "\r\nRX +CIPEVENT:SOCKET,0,49152,100,<100 bytes>OK\\r\\nAT+WJAP=<hidden>\\r\\nOK\\r\\n"));
 
+    /* the broker's socket (id 3): its client-form header, its payload as a count; its host hidden */
+    modlog_init(&m);
+    static const char connack[] = "+CIPEVENT:SOCKET,3,4, \x02\x00\x00\r\nOK\r\n";
+    modlog_rx(&m, (const uint8_t *)connack, sizeof connack - 1);
+    tx("AT+CIPSTART=3,tcp_client,broker.example,1883\r");
+    tx("AT+CIPSEND=3,74\r");
+    static const char conn[] = "\x10\x48\x00\x04MQTT\x04\xE6\x00\x3C\x00\x0E" "cmm366a_abcdef";
+    modlog_tx(&m, (const uint8_t *)conn, sizeof conn - 1);
+    clean();
+    assert(!strcmp(text, "\r\nRX +CIPEVENT:SOCKET,3,4,<4 bytes>\\r\\nOK\\r\\n"
+                         "\r\nTX AT+CIPSTART=3,<hidden>\\rAT+CIPSEND=3,74\\r<28 bytes>"));
+    assert(!strstr(text, "broker.example"));
+
     /* 4 KB wraps, many times over and at every offset: the ring only ever holds scrubbed text */
     modlog_init(&m);
     srand(1);
@@ -224,9 +238,10 @@ int main(void)
         while (n < sizeof s - 2000) {
             int k = rand() % 8;
             if (k == 0) n += (size_t)snprintf((char *)s + n, sizeof s - n, ">");
-            else if (k == 1 || k == 2) {
+            else if (k == 1 || k == 2) {                 /* 1: a client's (server form); 2: the broker's */
                 unsigned len = 1 + (unsigned)(rand() % 300);
-                n += (size_t)snprintf((char *)s + n, sizeof s - n, "+CIPEVENT:SOCKET,%u,%u,%u,", (unsigned)(rand() % 3), 40000u + (unsigned)(rand() % 9000), len);
+                if (k == 1) n += (size_t)snprintf((char *)s + n, sizeof s - n, "+CIPEVENT:SOCKET,%u,%u,%u,", (unsigned)(rand() % 3), 40000u + (unsigned)(rand() % 9000), len);
+                else n += (size_t)snprintf((char *)s + n, sizeof s - n, "+CIPEVENT:SOCKET,%u,%u,", NET_BROKER_ID, len);
                 for (unsigned i = 0; i < len; i++) {
                     int r = rand() % 20;
                     s[n++] = r == 0 ? '\r' : r == 1 ? '\n' : r == 2 ? ',' : (uint8_t)rand();
@@ -239,6 +254,7 @@ int main(void)
         }
         at_rx_t r;
         at_rx_init(&r);
+        at_rx_client(&r, NET_BROKER_ID);              /* as net.c */
         modlog_init(&m);
         for (size_t at = 0; at < n; ) {
             size_t k = 1 + (size_t)rand() % (trial % 2 ? 3 : 700);

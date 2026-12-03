@@ -345,7 +345,7 @@ int main(void) {
     origin = settings_load(&cfg);
     mod_uart_init(cfg.module_baud);
     gateway_init(&net, &cfg);              /* also opens the RS485 line */
-    static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, NULL};
+    static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, NULL, NULL};
     net_init(&net, &io);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
     net_start(&net, board_ms());

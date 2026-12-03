@@ -12,6 +12,7 @@ static const char CLOS[] = "+CIPEVENT:CLIENT,CLOSED,";
 #define SOCK_LEN (sizeof SOCK - 1)
 
 void at_rx_init(at_rx_t *r) { memset(r, 0, sizeof *r); }
+void at_rx_client(at_rx_t *r, uint8_t id) { if (id < 8) r->client_ids |= (uint8_t)(1u << id); }
 
 static void emit(const at_rx_t *r, at_cb_t cb, void *ctx, at_kind_t k)
 {
@@ -58,6 +59,19 @@ static int port_ip(const char *s, uint32_t *ip, uint16_t *port)
     return 1;
 }
 
+/* "+CIPEVENT:<id>,SERVER,CONNECTED" (or DISCONNECTED, CLOSED): a tcp_client socket's link. */
+static int link_event(const char *s, at_event_t *e)
+{
+    static const char EVT[] = "+CIPEVENT:";
+    uint32_t id;
+    if (strncmp(s, EVT, sizeof EVT - 1) || !(s = num(s + sizeof EVT - 1, ',', 7, &id))) return 0;
+    if (!strcmp(s, "SERVER,CONNECTED")) e->kind = AT_LINK_UP;
+    else if (!strcmp(s, "SERVER,DISCONNECTED") || !strcmp(s, "SERVER,CLOSED")) e->kind = AT_LINK_DOWN;
+    else return 0;
+    e->id = (uint8_t)id;
+    return 1;
+}
+
 static void line_done(at_rx_t *r, at_cb_t cb, void *ctx)
 {
     const char *s = (const char *)r->buf;
@@ -73,7 +87,7 @@ static void line_done(at_rx_t *r, at_cb_t cb, void *ctx)
         e.kind = AT_CONNECTED; e.ip = ip; e.rport = port;
     } else if (!strncmp(s, CLOS, sizeof CLOS - 1) && port_ip(s + sizeof CLOS - 1, &ip, &port)) {
         e.kind = AT_CLOSED; e.ip = ip; e.rport = port;
-    }
+    } else link_event(s, &e);
     if (e.kind == AT_LINE) { cb(ctx, &e); return; }
     e.data = 0; e.len = 0;
     cb(ctx, &e);

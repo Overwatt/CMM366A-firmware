@@ -17,7 +17,7 @@
 #define MQTT_PING_MS         30000    /* a PINGREQ this often (ruling 1) */
 #define MQTT_ANSWER_MS       30000    /* ... and its PINGRESP within this */
 #define MQTT_CONNACK_MS      10000
-#define MQTT_OPEN_MS         30000    /* a backstop: net gives up sooner */
+#define MQTT_OPEN_MS         60000    /* a backstop: net gives up sooner */
 #define MQTT_BYE_MS          5000     /* the goodbye's bytes this long to leave */
 #define MQTT_BACKOFF_MS      5000     /* after a failure, doubling ... */
 #define MQTT_BACKOFF_MAX_MS  300000   /* ... up to this */

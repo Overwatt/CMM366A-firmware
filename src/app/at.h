@@ -12,7 +12,8 @@ typedef enum {
     AT_DATA,                                       /* rport, data, len */
     AT_CONNECTED, AT_CLOSED,                       /* ip, rport */
     AT_STATION_UP, AT_STATION_DOWN,
-    AT_OVERFLOW                                    /* a line too long: dropped up to its end (overflows counts lines) */
+    AT_OVERFLOW,                                   /* a line too long: dropped up to its end (overflows counts lines) */
+    AT_LINK_UP, AT_LINK_DOWN                       /* a tcp_client socket (id): connected; closed or failed */
 } at_kind_t;
 typedef struct {
     at_kind_t kind;
@@ -30,11 +31,11 @@ typedef struct {
     uint16_t rport;
     uint8_t  id;
     uint8_t  mode;          /* internal */
-    uint8_t  client_ids;    /* bit i: socket id i is a tcp_client (SOCKET,<id>,<len>, form).
-                               Project 1 uses none: every SOCKET event is the server form
-                               SOCKET,<id>,<rport>,<len>, */
+    uint8_t  client_ids;    /* bit i: socket id i is a tcp_client (SOCKET,<id>,<len>, form);
+                               others are the server form SOCKET,<id>,<rport>,<len>, */
     uint32_t overflows;
 } at_rx_t;
-void at_rx_init(at_rx_t *r);
+void at_rx_init(at_rx_t *r);                       /* clears client_ids too */
+void at_rx_client(at_rx_t *r, uint8_t id);          /* id (0..7) is a tcp_client socket */
 void at_rx_feed(at_rx_t *r, const uint8_t *d, size_t n, at_cb_t cb, void *ctx);
 #endif

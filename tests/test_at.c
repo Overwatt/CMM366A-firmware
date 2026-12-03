@@ -7,7 +7,7 @@
 #include <string.h>
 
 #define LOGMAX 400000
-typedef struct { char log[LOGMAX]; size_t n; int count[AT_OVERFLOW + 1]; size_t datalen; uint8_t bytes[4096]; } rec_t;
+typedef struct { char log[LOGMAX]; size_t n; int count[AT_LINK_DOWN + 1]; size_t datalen; uint8_t bytes[4096]; int cip_lines; } rec_t;
 
 static void on_ev(void *ctx, const at_event_t *e)
 {
@@ -15,7 +15,7 @@ static void on_ev(void *ctx, const at_event_t *e)
     r->count[e->kind]++;
     r->n += (size_t)snprintf(r->log + r->n, LOGMAX - r->n, "K%d id%u p%u ip%08x len%u:",
                              e->kind, e->id, e->rport, (unsigned)e->ip, e->len);
-    if (e->kind == AT_LINE) { assert(e->data[e->len] == 0); }
+    if (e->kind == AT_LINE) { assert(e->data[e->len] == 0); r->cip_lines += !strncmp((const char *)e->data, "+CIPEVENT:", 10); }
     if (e->kind == AT_LINE || e->kind == AT_DATA)
         for (unsigned i = 0; i < e->len; i++)
             r->n += (size_t)snprintf(r->log + r->n, LOGMAX - r->n, "%02x", e->data[i]);
@@ -57,6 +57,52 @@ static size_t count_str(const uint8_t *h, size_t n, const char *needle)
     size_t c = 0, m = strlen(needle);
     for (size_t i = 0; i + m <= n; i++) if (!memcmp(h + i, needle, m)) c++;
     return c;
+}
+
+/* A board transcript (hex, 64 characters a line) into b; its length. */
+static size_t load_hex(const char *path, uint8_t *b, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    assert(f);
+    size_t n = 0; unsigned v; char hx[3] = {0}; int c;
+    while ((c = fgetc(f)) != EOF) {
+        if (c == '\n') continue;
+        hx[0] = (char)c; hx[1] = (char)fgetc(f);
+        assert(sscanf(hx, "%x", &v) == 1 && n < cap);
+        b[n++] = (uint8_t)v;
+    }
+    fclose(f);
+    return n;
+}
+/* The parser as net.c sets it up: id 3 is the broker's tcp_client. */
+static rec_t *run3(const uint8_t *d, size_t n, size_t step)
+{
+    static rec_t r; at_rx_t rx;
+    memset(&r, 0, sizeof r); at_rx_init(&rx); at_rx_client(&rx, 3);
+    for (size_t i = 0; i < n; i += step) at_rx_feed(&rx, d + i, n - i < step ? n - i : step, on_ev, &r);
+    return &r;
+}
+/* Task 1's transcripts (NOTES, "The broker socket (id 3)"): every +CIPEVENT line is understood,
+ * whole or a byte at a time, and each ends as it did on the board. */
+static void transcripts(void)
+{
+    static uint8_t b[60000];
+    static char whole[LOGMAX];
+    static const char *const F[] = { "tests/data/broker_open.txt", "tests/data/broker_peer_close.txt",
+                                     "tests/data/broker_refused.txt", "tests/data/broker_noname.txt" };
+    for (int i = 0; i < 4; i++) {
+        size_t n = load_hex(F[i], b, sizeof b);
+        assert(n > 0);
+        rec_t *r = run3(b, n, n);
+        assert(r->cip_lines == 0 && r->count[AT_OVERFLOW] == 0);
+        strcpy(whole, r->log);
+        expect(run3(b, n, 1)->log, whole);
+        r = run3(b, n, n);
+        const char *up = strstr(r->log, "K10 id3 "), *down = strstr(r->log, "K11 id3 ");
+        if (i == 0) assert(up && r->datalen >= 4 && !memcmp(r->bytes, "\x20\x02\x00\x00", 4));   /* the fake CONNACK */
+        if (i == 1) assert(up && down > up);
+        if (i >= 2) assert(!up && (down || r->count[AT_ERROR] > 0));
+    }
 }
 
 int main(void)
@@ -126,6 +172,21 @@ int main(void)
     { at_rx_t rx; rec_t r; memset(&r, 0, sizeof r); at_rx_init(&rx); rx.client_ids = 1 << 2;
       const char s[] = "+CIPEVENT:SOCKET,2,3,abc\r\n"; at_rx_feed(&rx, (const uint8_t *)s, sizeof s - 1, on_ev, &r);
       expect(r.log, "K4 id2 p0 ip00000000 len3:616263\n"); }
+    /* a tcp_client socket's link events (forms from NOTES, "The broker socket (id 3)") */
+    { const char ev[] = "+CIPEVENT:3,SERVER,CONNECTED\r\n+CIPEVENT:3,SERVER,DISCONNECTED\r\n+CIPEVENT:3,SERVER,CLOSED\r\n";
+      const char no[] = "+CIPEVENT:9,SERVER,CONNECTED\r\n+CIPEVENT:3,SERVER,OTHER\r\n+CIPEVENT:x,SERVER,CLOSED\r\n";
+      rec_t *r = run(ev, sizeof ev - 1, 1);
+      expect(r->log, "K10 id3 p0 ip00000000 len0:\nK11 id3 p0 ip00000000 len0:\nK11 id3 p0 ip00000000 len0:\n");
+      r = run(no, sizeof no - 1, sizeof no);
+      assert(r->count[AT_LINE] == 3 && !r->count[AT_LINK_UP] && !r->count[AT_LINK_DOWN]); }
+    /* at_rx_client marks an id; at_rx_init forgets it */
+    { at_rx_t rx; rec_t r; memset(&r, 0, sizeof r); at_rx_init(&rx); at_rx_client(&rx, 3); at_rx_client(&rx, 9);
+      assert(rx.client_ids == 1 << 3);
+      const char s[] = "+CIPEVENT:SOCKET,3,4, \x02\x00\x00\r\n+CIPEVENT:SOCKET,0,49152,2,ab\r\n";
+      at_rx_feed(&rx, (const uint8_t *)s, sizeof s - 1, on_ev, &r);
+      expect(r.log, "K4 id3 p0 ip00000000 len4:20020000\nK4 id0 p49152 ip00000000 len2:6162\n");
+      at_rx_init(&rx); assert(rx.client_ids == 0); }
+    transcripts();
     puts("at: ok");
     return 0;
 }

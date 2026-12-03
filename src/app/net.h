@@ -1,5 +1,5 @@
-/* net.h — drives the WiFi module: power, setup, joining, two TCP servers, the client table, and
- * a send queue. Pure C: bytes and power go through net_io_t, time comes in as now_ms.
+/* net.h — drives the WiFi module: power, setup, joining, two TCP servers, the client table, one
+ * TCP client socket to the MQTT broker, and a send queue. Pure C: bytes and power go through net_io_t, time comes in as now_ms.
  * net_rx only takes in what the module says (it writes nothing but a send's payload, when the
  * module asks for it); net_poll decides and writes. One command or send is in flight at a time. */
 #ifndef NET_H
@@ -13,8 +13,15 @@
 #define NET_EARLY     AT_DATA_MAX /* bytes kept for a client whose CONNECTED hasn't come (one data event) */
 #define NET_TXBUF     6144       /* queued outgoing data, all clients */
 #define NET_PIECE     1024       /* the most one AT+CIPSEND carries */
+#define NET_BROKER_ID 3          /* the module's socket id for the MQTT broker (a tcp_client) */
+#define NET_RESERVE   1280       /* queue room for Modbus TCP replies: 4 x 260 bytes and record headers */
+#define NET_BROKER_KEEP (NET_RESERVE + 2304)   /* free room broker data leaves: Modbus replies and
+                                                  a page reply (web.c's REPLY_MAX, 1600) or piece */
 enum { NET_OFF, NET_POWERING, NET_PROBING, NET_SETUP, NET_JOINING, NET_SERVERS, NET_UP, NET_RESTART };
 enum { NET_KIND_UNKNOWN, NET_KIND_MODBUS, NET_KIND_HTTP };
+enum { NET_BROKER_IDLE, NET_BROKER_WANTED, NET_BROKER_OPENING, NET_BROKER_OPEN, NET_BROKER_CLOSING };
+enum { NET_BEV_OPEN, NET_BEV_DATA, NET_BEV_CLOSED };             /* broker events */
+enum { NET_BFAIL_CLOSED, NET_BFAIL_CONNECT, NET_BFAIL_NAME };      /* why CLOSED came; NAME: not reported by this module (NOTES) */
 typedef struct {
     size_t (*write)(void *ctx, const uint8_t *d, size_t n);   /* to the module: all or 0 */
     size_t (*room)(void *ctx);                                 /* bytes write would take now (mod_uart_room) */
@@ -22,6 +29,9 @@ typedef struct {
     void   (*baud)(void *ctx, uint32_t baud);                  /* USART2 speed */
     void   (*data)(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8_t *d, size_t n);
     void   (*closed)(void *ctx, int kind, uint16_t rport);     /* gone, whoever closed it */
+    /* The broker socket: OPEN; DATA (d, n); CLOSED (why: NET_BFAIL_*), when it failed or the
+     * broker or the module ended it, never after net_broker_close. May be NULL. */
+    void   (*broker)(void *ctx, int ev, int why, const uint8_t *d, size_t n);
     void   *ctx;
 } net_io_t;
 typedef struct {
@@ -54,6 +64,15 @@ void   net_status(const net_t *n, net_status_t *s);
 int    net_kind(const net_t *n, uint16_t rport);
 /* The AT parser is inside a DATA payload (the debug build's module trace follows it). */
 bool   net_rx_in_data(const net_t *n);
+
+/* The broker socket (id 3). open: false if it isn't idle (a close still going on) or the host
+ * is empty or too long; otherwise it opens once WiFi and the servers are up, and OPEN or CLOSED
+ * follows. send: queues up to len bytes in order, leaving NET_BROKER_KEEP free; returns how
+ * many it took (0 unless OPEN). close: ends it (after its queued bytes); no event follows. */
+bool   net_broker_open(net_t *n, const char *host, uint16_t port);
+size_t net_broker_send(net_t *n, const uint8_t *d, size_t len);
+void   net_broker_close(net_t *n);
+int    net_broker_state(const net_t *n);
 
 /* ---- Private: the fields below are for net.c only. ---- */
 struct net_client {
@@ -109,7 +128,13 @@ struct net {
     struct { uint16_t rport; uint8_t id, alt, tries; } stops[NET_CLIENTS];   /* alt: the id to try on ERROR */
     uint8_t  nstops;
     bool     stopped;            /* the last of a stop and a piece was a stop: a queued piece goes next */
-    /* sending: records of rport (2), length (2), bytes; oldest first */
+    /* the broker socket */
+    char     b_host[65];
+    uint16_t b_port;
+    uint8_t  b_state;            /* NET_BROKER_* */
+    bool     b_auto;             /* AT+CIPAUTOCONN=3,0 sent since the module started */
+    uint32_t b_t;                /* OPENING: CIPSTART sent or answered */
+    /* sending: records of rport (2), length (2), bytes; oldest first (rport 0: the broker's) */
     uint8_t  q[NET_TXBUF];
     size_t   qn;
     uint8_t  piece[NET_PIECE];   /* taken from the queue for the send in flight (and its retry) */

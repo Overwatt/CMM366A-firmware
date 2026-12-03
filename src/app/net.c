@@ -34,11 +34,15 @@
 #define LINE_ROOM        32         /* UART room for an AT+CIPSEND line, besides its payload */
 #define STUCK_MS         1000       /* the parser waiting this long for DATA bytes: reset it */
 #define REC              4          /* send queue record header: rport, length (little-endian) */
+#define BROKER_RPORT     0          /* the broker's records (no client has port 0) */
+#define BROKER_START_MS  20000      /* AT+CIPSTART for the broker: its answer within this (NOTES) */
+#define BROKER_OPEN_MS   45000      /* ... and the connection within this: longer than the module's own
+                                       36.5 s connect timeout, which AT+CIPSTOP=3 doesn't cut short (NOTES) */
 _Static_assert(NET_TXBUF - REC <= 0xFFFF, "a record's length is 16 bits");
 
 /* What is in flight. */
 enum { C_NONE, C_PROBE, C_SETUP, C_UART, C_AUTOCONN, C_WJAP, C_WJAPS, C_WJAPIP, C_RSSI,
-       C_START, C_STOPSRV, C_STOPCLI, C_KEEPALIVE, C_SEND };
+       C_START, C_STOPSRV, C_STOPCLI, C_KEEPALIVE, C_SEND, C_BAUTO, C_BSTART, C_BSTOP };
 enum { R_NONE, R_OK, R_ERROR };
 /* SETUP steps; S_UART only when the module answered at the other speed. */
 enum { S_UART, S_WEVENT, S_CIPEVENT, S_RECVCFG, S_AUTOCONN, S_AUTOCONN_SET, S_STOP0, S_MQTT, S_END };
@@ -72,13 +76,14 @@ static void command(net_t *n, uint8_t c, const char *fmt, ...)
     if (k < 0) k = 0;
     if (k > (int)sizeof b - 2) k = (int)sizeof b - 2;
     n->settle_after = stalls(b);
-    n->err_ok = !strncmp(b, "AT+CIPSTOP", 10) || !strncmp(b, "AT+MQTTAUTOSTART", 16);   /* the module may say no */
+    n->err_ok = !strncmp(b, "AT+CIPSTOP", 10) || !strncmp(b, "AT+MQTTAUTOSTART", 16) ||   /* the module may say no */
+                c == C_BAUTO || c == C_BSTART;    /* the broker failing never restarts the module */
     b[k++] = '\r';
     n->io.write(n->io.ctx, (const uint8_t *)b, (size_t)k);   /* if refused: no answer, a restart */
     wipe(b, sizeof b);                                         /* AT+WJAP= holds the WiFi password */
     n->cmd = c; n->result = R_NONE; n->got = false; n->prompted = false;
     n->t_cmd = n->now;
-    n->cmd_ms = c == C_WJAP ? WJAP_MS : CMD_MS;
+    n->cmd_ms = c == C_WJAP ? WJAP_MS : c == C_BSTART ? BROKER_START_MS : CMD_MS;
 }
 
 /* AT until OK, PROBE_MS apart. A stalled module may answer several probes at once, so after the
@@ -165,22 +170,42 @@ static void queue_drop(net_t *n, uint16_t rport)
     }
 }
 
-/* The oldest piece (<= NET_PIECE bytes) out of the queue, into piece[]. */
+/* The record the next piece comes from: the oldest client's (Modbus and page replies never wait
+ * behind the broker), else the oldest broker's. */
+static size_t next_rec(const net_t *n)
+{
+    for (size_t at = 0; at < n->qn; at += REC + get16(n->q + at + 2))
+        if (get16(n->q + at) != BROKER_RPORT) return at;
+    return 0;
+}
+
+/* How long the next piece will be. */
+static size_t piece_len(const net_t *n)
+{
+    uint16_t len = get16(n->q + next_rec(n) + 2);
+    return len < NET_PIECE ? len : NET_PIECE;
+}
+
+/* The next piece (<= NET_PIECE bytes) out of the queue, into piece[]. */
 static void piece_take(net_t *n)
 {
-    uint16_t rport = get16(n->q), len = get16(n->q + 2);
+    size_t at = next_rec(n);
+    uint16_t rport = get16(n->q + at), len = get16(n->q + at + 2);
     uint16_t k = len < NET_PIECE ? len : NET_PIECE;
-    struct net_client *c = client(n, rport);
-    memcpy(n->piece, n->q + REC, k);
+    memcpy(n->piece, n->q + at + REC, k);
     n->piece_n = k; n->piece_rport = rport; n->piece_tries = 0;
-    n->piece_id = c && c->kind == NET_KIND_HTTP ? 2 : 1;
+    if (rport == BROKER_RPORT) n->piece_id = NET_BROKER_ID;
+    else {
+        struct net_client *c = client(n, rport);
+        n->piece_id = c && c->kind == NET_KIND_HTTP ? 2 : 1;
+    }
     if (k == len) {
-        memmove(n->q, n->q + REC + len, n->qn - REC - len);
+        memmove(n->q + at, n->q + at + REC + len, n->qn - at - REC - len);
         n->qn -= REC + len;
     } else {
-        memmove(n->q + REC, n->q + REC + k, n->qn - REC - k);
+        memmove(n->q + at + REC, n->q + at + REC + k, n->qn - at - REC - k);
         n->qn -= k;
-        put16(n->q + 2, (uint16_t)(len - k));
+        put16(n->q + at + 2, (uint16_t)(len - k));
     }
 }
 
@@ -220,6 +245,26 @@ static void clients_clear(net_t *n)
     n->room_wait = false;
 }
 
+/* The broker socket is gone, or must go: its queued bytes are dropped, and its owner hears CLOSED
+ * unless it asked for the close itself. stop: the module may still hold id 3, so an
+ * AT+CIPSTOP=3 goes before it can be opened again. */
+static void broker_lost(net_t *n, int why, bool stop)
+{
+    uint8_t was = n->b_state;
+    if (was == NET_BROKER_IDLE) return;
+    queue_drop(n, BROKER_RPORT);
+    if (n->piece_n && n->piece_id == NET_BROKER_ID && n->cmd != C_SEND) n->piece_n = 0;
+    n->b_state = stop ? NET_BROKER_CLOSING : NET_BROKER_IDLE;
+    if (was != NET_BROKER_CLOSING && n->io.broker) n->io.broker(n->io.ctx, NET_BEV_CLOSED, why, 0, 0);
+}
+
+/* The parser, with id 3 read as a tcp_client (SOCKET,3,<len>,). */
+static void rx_reset(net_t *n)
+{
+    at_rx_init(&n->rx);
+    at_rx_client(&n->rx, NET_BROKER_ID);
+}
+
 /* ------------------------------------------------------------------ the life -- */
 
 static void power_on(net_t *n)
@@ -244,7 +289,9 @@ static void module_off(net_t *n, bool fault)
     n->io.power(n->io.ctx, false);
     n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0; n->payload_due = false;
     clients_clear(n);
-    at_rx_init(&n->rx);
+    broker_lost(n, NET_BFAIL_CLOSED, false);          /* the module is off: id 3 is gone */
+    n->b_auto = false;
+    rx_reset(n);
     n->ip = 0; n->rssi = 0;
     n->state = NET_RESTART;
     n->t_state = n->now;
@@ -261,6 +308,7 @@ static void join_begin(net_t *n, uint8_t step)
 static void station_down(net_t *n)
 {
     clients_clear(n);
+    broker_lost(n, NET_BFAIL_CLOSED, true);
     n->ip = 0; n->rssi = 0;
     join_begin(n, J_POLL);            /* the module rejoins by itself */
 }
@@ -269,6 +317,15 @@ static void station_down(net_t *n)
  * than none). */
 static void sent(net_t *n, int r)
 {
+    if (n->piece_id == NET_BROKER_ID) {                                 /* the broker's: twice, then it goes */
+        if (r == R_OK) { n->piece_n = 0; n->fails = 0; return; }
+        if (n->b_state != NET_BROKER_OPEN) { n->piece_n = 0; return; }   /* closing anyway */
+        if (++n->piece_tries < 2) return;
+        n->piece_n = 0;
+        n->send_errors++;
+        broker_lost(n, NET_BFAIL_CLOSED, true);
+        return;
+    }
     struct net_client *c = client(n, n->piece_rport);
     if (r == R_OK) { n->piece_n = 0; n->fails = 0; return; }
     if (!c) { n->piece_n = 0; return; }                                 /* gone meanwhile */
@@ -345,6 +402,17 @@ static void done(net_t *n, int r)
     case C_STOPCLI:
         stop_done(n, r);
         break;
+    case C_BAUTO:                     /* OK or not, go on: AUTOCONN only stops reconnects */
+        n->b_auto = true;
+        break;
+    case C_BSTART:
+        if (n->b_state != NET_BROKER_OPENING) break;                   /* closed meanwhile: the stop goes */
+        if (r == R_OK) n->b_t = n->now;                                 /* the connection due within BROKER_OPEN_MS */
+        else broker_lost(n, NET_BFAIL_CONNECT, true);
+        break;
+    case C_BSTOP:
+        if (n->b_state == NET_BROKER_CLOSING) n->b_state = NET_BROKER_IDLE;
+        break;
     default:
         break;
     }
@@ -419,7 +487,26 @@ static void servers_next(net_t *n)
 
 static void send_piece(net_t *n)
 {
-    command(n, C_SEND, "AT+CIPSEND=%u,%u,%u", (unsigned)n->piece_id, (unsigned)n->piece_rport, (unsigned)n->piece_n);
+    if (n->piece_id == NET_BROKER_ID) command(n, C_SEND, "AT+CIPSEND=%u,%u", NET_BROKER_ID, (unsigned)n->piece_n);
+    else command(n, C_SEND, "AT+CIPSEND=%u,%u,%u", (unsigned)n->piece_id, (unsigned)n->piece_rport, (unsigned)n->piece_n);
+}
+
+/* The broker socket's next command, if any: AUTOCONN off once per module start, then CIPSTART;
+ * CIPSTOP once its queued bytes have gone. */
+static bool broker_next(net_t *n)
+{
+    if (n->b_state == NET_BROKER_WANTED) {
+        if (!n->b_auto) { command(n, C_BAUTO, "AT+CIPAUTOCONN=%u,0", NET_BROKER_ID); return true; }
+        n->b_state = NET_BROKER_OPENING;
+        n->b_t = n->now;
+        command(n, C_BSTART, "AT+CIPSTART=%u,tcp_client,%s,%u", NET_BROKER_ID, n->b_host, (unsigned)n->b_port);
+        return true;
+    }
+    if (n->b_state == NET_BROKER_CLOSING && !queued(n, BROKER_RPORT)) {
+        command(n, C_BSTOP, "AT+CIPSTOP=%u", NET_BROKER_ID);
+        return true;
+    }
+    return false;
 }
 
 /* Can the UART take an AT+CIPSEND line and its payload of len bytes now? Not for PAYLOAD_MS:
@@ -446,7 +533,8 @@ static void up_next(net_t *n)
         command(n, C_RSSI, "AT+WJAP?");
     } else if (n->now - n->t_rx >= IDLE_MS) {
         command(n, C_KEEPALIVE, "AT");
-    } else if (n->qn && uart_room(n, get16(n->q + 2) < NET_PIECE ? get16(n->q + 2) : NET_PIECE)) {
+    } else if (broker_next(n)) {
+    } else if (n->qn && uart_room(n, piece_len(n))) {
         piece_take(n);
         send_piece(n);
         n->stopped = false;
@@ -601,7 +689,21 @@ static void on_event(void *ctx, const at_event_t *e)
             n->payload_due = !n->io.write(n->io.ctx, n->piece, n->piece_n);   /* net_poll tries again */
         }
         break;
-    case AT_DATA:      if (clients_on) data_in(n, e->rport, e->data, e->len); break;
+    case AT_DATA:
+        if (e->id == NET_BROKER_ID) {
+            if (n->b_state == NET_BROKER_OPEN && n->io.broker) n->io.broker(n->io.ctx, NET_BEV_DATA, 0, e->data, e->len);
+        } else if (clients_on) data_in(n, e->rport, e->data, e->len);
+        break;
+    case AT_LINK_UP:
+        if (e->id == NET_BROKER_ID && n->b_state == NET_BROKER_OPENING) {
+            n->b_state = NET_BROKER_OPEN;
+            if (n->io.broker) n->io.broker(n->io.ctx, NET_BEV_OPEN, 0, 0, 0);
+        }
+        break;
+    case AT_LINK_DOWN:
+        if (e->id == NET_BROKER_ID && (n->b_state == NET_BROKER_OPENING || n->b_state == NET_BROKER_OPEN))
+            broker_lost(n, n->b_state == NET_BROKER_OPEN ? NET_BFAIL_CLOSED : NET_BFAIL_CONNECT, true);
+        break;
     case AT_CONNECTED: if (clients_on) connected_in(n, e->ip, e->rport); break;
     case AT_CLOSED:    closed_in(n, e->rport); break;
     case AT_STATION_DOWN:
@@ -619,7 +721,7 @@ void net_init(net_t *n, const net_io_t *io)
 {
     memset(n, 0, sizeof *n);
     n->io = *io;
-    at_rx_init(&n->rx);
+    rx_reset(n);
     n->state = NET_OFF;
     n->backoff_ms = OFF_MS;
     n->mb_port = 502; n->http_port = 80; n->module_baud = 115200;
@@ -643,7 +745,9 @@ void net_start(net_t *n, uint32_t now_ms)
     n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0;
     n->payload_due = false; n->changed = false;
     clients_clear(n);
-    at_rx_init(&n->rx);
+    broker_lost(n, NET_BFAIL_CLOSED, false);
+    n->b_auto = false;
+    rx_reset(n);
     power_on(n);
 }
 
@@ -659,7 +763,7 @@ void net_poll(net_t *n, uint32_t now_ms)
 {
     n->now = now_ms;
     if (n->rx.want && now_ms - n->t_rx >= STUCK_MS) {   /* DATA bytes that never came */
-        at_rx_init(&n->rx);
+        rx_reset(n);
         n->cmd_errors++;
     }
     if (n->state == NET_OFF) return;
@@ -693,6 +797,8 @@ void net_poll(net_t *n, uint32_t now_ms)
     }
     if (n->state == NET_RESTART || n->state == NET_PROBING) return;
     clients_tick(n);
+    if (n->b_state == NET_BROKER_OPENING && n->cmd != C_BSTART && now_ms - n->b_t >= BROKER_OPEN_MS)
+        broker_lost(n, NET_BFAIL_CONNECT, true);           /* CIPSTART said OK, but no connection */
     if (n->cmd != C_NONE) return;
     if (n->settle) { probe_start(n); return; }
     if (n->quiet) {                   /* after a stalling command: 1 s from its answer */
@@ -747,6 +853,47 @@ void net_status(const net_t *n, net_status_t *s)
 }
 
 bool net_rx_in_data(const net_t *n) { return n->rx.want != 0; }
+
+bool net_broker_open(net_t *n, const char *host, uint16_t port)
+{
+    size_t k = strlen(host);
+    if (n->b_state != NET_BROKER_IDLE || k == 0 || k >= sizeof n->b_host || port == 0) return false;
+    memcpy(n->b_host, host, k + 1);
+    n->b_port = port;
+    n->b_state = NET_BROKER_WANTED;
+    return true;
+}
+
+size_t net_broker_send(net_t *n, const uint8_t *d, size_t len)
+{
+    if (n->b_state != NET_BROKER_OPEN || n->state != NET_UP || !len) return 0;
+    size_t free = NET_TXBUF - n->qn, last = n->qn;
+    if (free <= NET_BROKER_KEEP) return 0;
+    size_t room = free - NET_BROKER_KEEP;
+    for (size_t at = 0; at < n->qn; at += REC + get16(n->q + at + 2)) last = at;
+    bool extend = last < n->qn && get16(n->q + last) == BROKER_RPORT;   /* the last record is ours: grow it */
+    if (!extend) {
+        if (room <= REC) return 0;
+        room -= REC;
+        last = n->qn;
+        put16(n->q + last, BROKER_RPORT);
+        put16(n->q + last + 2, 0);
+        n->qn += REC;
+    }
+    size_t k = len < room ? len : room;
+    memcpy(n->q + n->qn, d, k);
+    n->qn += k;
+    put16(n->q + last + 2, (uint16_t)(get16(n->q + last + 2) + k));
+    return k;
+}
+
+void net_broker_close(net_t *n)
+{
+    if (n->b_state == NET_BROKER_WANTED) n->b_state = NET_BROKER_IDLE;
+    else if (n->b_state == NET_BROKER_OPENING || n->b_state == NET_BROKER_OPEN) n->b_state = NET_BROKER_CLOSING;
+}
+
+int net_broker_state(const net_t *n) { return n->b_state; }
 
 int net_kind(const net_t *n, uint16_t rport)
 {

@@ -29,6 +29,7 @@ static const rule_t healthy[] = {
     {"AT+WJAPIP?", WJAPIP_REPLY, 0, 0, 0, 0},
     {"AT+WJAP?", "\r\n+WJAP:TESTNET,0,11,-55\r\n" OK, 0, 0, 0, 0},
     {"AT+CIPSTART=*", OK, 0, 0, 0, 0}, {"AT+CIPSEND=*", ">", OK, 0, 0, 0},
+    {"AT+CIPAUTOCONN=3,0", OK, 0, 0, 0, 0},
     {0, 0, 0, 0, 0, 0}
 };
 
@@ -193,7 +194,18 @@ static void f_data(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8
     ev("data %d %u %s %s", kind, rport, a, hex);
 }
 static void f_closed(void *ctx, int kind, uint16_t rport) { (void)ctx; ev("closed %d %u", kind, rport); }
-static const net_io_t io = { f_write, f_room, f_power, f_baud, f_data, f_closed, 0 };
+static void f_broker(void *ctx, int e, int why, const uint8_t *d, size_t n)
+{
+    static char hex[2 * 1100 + 1];
+    (void)ctx;
+    CHECK(n <= 1100);
+    hex[0] = 0;
+    for (size_t i = 0; i < n; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    if (e == NET_BEV_OPEN) ev("broker open");
+    else if (e == NET_BEV_DATA) ev("broker data %s", hex);
+    else ev("broker closed %d", why);
+}
+static const net_io_t io = { f_write, f_room, f_power, f_baud, f_data, f_closed, f_broker, 0 };
 
 static void tick(void)
 {
@@ -1213,6 +1225,238 @@ static void t_configure(void)
     CHECK(count("AT+UART=460800,8,1,NONE,NONE") == 1 && F.uart == 460800 && st().restarts == 0);
 }
 
+/* ---- 25. the broker socket (id 3): a tcp_client, its own record kind in the queue ---- */
+#define BSTART "AT+CIPSTART=3,tcp_client,broker.example,1883"
+static void b_link(const char *what)                /* the module: "+CIPEVENT:3,SERVER,<what>" */
+{
+    char h[64];
+    snprintf(h, sizeof h, "\r\n+CIPEVENT:3,SERVER,%s\r\n", what);
+    outs(h);
+}
+static void b_sock(const void *d, size_t n)         /* the module: broker data (client form) */
+{
+    char h[48];
+    int k = snprintf(h, sizeof h, "\r\n+CIPEVENT:SOCKET,3,%zu,", n);
+    out(h, (size_t)k); out(d, n); outs("\r\n");
+}
+static void b_open(void)                            /* UP, then the broker socket OPEN; records cleared */
+{
+    up();
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1200);
+    CHECK(find(BSTART) >= 0);
+    b_link("CONNECTED");
+    run(1200);
+    CHECK(net_broker_state(&net) == NET_BROKER_OPEN && evcount("broker open") == 1);
+    clear();
+}
+
+static void t_broker_open(void)
+{
+    up();
+    CHECK(net_broker_state(&net) == NET_BROKER_IDLE);
+    CHECK(!net_broker_open(&net, "", 1883) && !net_broker_open(&net, "broker.example", 0));
+    char longest[65]; memset(longest, 'a', 64); longest[64] = 0;
+    CHECK(!net_broker_open(&net, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1883));   /* 65 */
+    CHECK(net_broker_open(&net, longest, 1883));
+    net_broker_close(&net);                         /* WANTED: back to idle, nothing sent */
+    CHECK(net_broker_state(&net) == NET_BROKER_IDLE);
+    run(10);
+    CHECK(count("AT+CIPSTART=3") == 0 && count("AT+CIPAUTOCONN=3") == 0);
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    CHECK(!net_broker_open(&net, "broker.example", 1883));       /* not idle */
+    run(2);
+    EXPECT(cmds(0), "AT+CIPAUTOCONN=3,0|AT");                  /* each stalls: a probe, then 1 s quiet */
+    run(1200);
+    EXPECT(cmds(0), "AT+CIPAUTOCONN=3,0|AT|" BSTART "|AT");
+    CHECK(net_broker_state(&net) == NET_BROKER_OPENING && net_broker_send(&net, (const uint8_t *)"x", 1) == 0);
+    b_link("CONNECTED");
+    run(2);
+    CHECK(net_broker_state(&net) == NET_BROKER_OPEN && evcount("broker open") == 1 && evcount("broker closed") == 0);
+    CHECK(quiet_ok() && st().cmd_errors == 0 && st().restarts == 0);
+    /* the connect event may come before the OK */
+    up();
+    rule("AT+CIPSTART=3,*", "\r\n+CIPEVENT:3,SERVER,CONNECTED\r\n" OK, 0, 1, 0);
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1300);
+    CHECK(net_broker_state(&net) == NET_BROKER_OPEN && evcount("broker open") == 1);
+    /* AUTOCONN once per module start: not again after a close */
+    net_broker_close(&net);
+    run(1300);
+    CHECK(net_broker_state(&net) == NET_BROKER_IDLE && net_broker_open(&net, "broker.example", 1883));
+    run(1300);
+    CHECK(count("AT+CIPAUTOCONN=3") == 1 && count("AT+CIPSTART=3") == 2);
+}
+
+static void t_broker_send(void)
+{
+    b_open();
+    for (size_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7 + 1);
+    CHECK(net_broker_send(&net, big, 100) == 100);
+    run(5);
+    EXPECT(cmds(0), "AT+CIPSEND=3,100|P100");
+    CHECK(F.sentn == 100 && !memcmp(F.sent, big, 100));
+    /* sends before the queue moves grow one record: one AT+CIPSEND */
+    clear();
+    CHECK(net_broker_send(&net, big, 10) == 10 && net_broker_send(&net, big + 10, 20) == 20);
+    run(5);
+    EXPECT(cmds(0), "AT+CIPSEND=3,30|P30");
+    CHECK(F.sentn == 30 && !memcmp(F.sent, big, 30));
+    /* a big one in NET_PIECE pieces, in order */
+    clear();
+    CHECK(net_broker_send(&net, big, 2500) == 2500);
+    run(20);
+    EXPECT(cmds(0), "AT+CIPSEND=3,1024|P1024|AT+CIPSEND=3,1024|P1024|AT+CIPSEND=3,452|P452");
+    CHECK(F.sentn == 2500 && !memcmp(F.sent, big, 2500) && st().send_errors == 0);
+    /* nothing taken unless OPEN */
+    net_broker_close(&net);
+    CHECK(net_broker_send(&net, big, 10) == 0);
+}
+
+static void t_broker_room(void)
+{
+    b_open();
+    F.room = 0;                                     /* the UART takes nothing: the queue fills */
+    size_t took = net_broker_send(&net, big, sizeof big);
+    CHECK(took == NET_TXBUF - NET_BROKER_KEEP - 4);          /* one record header */
+    CHECK(net_broker_send(&net, big, 1) == 0 && net_room(&net) >= NET_BROKER_KEEP - 4);
+    /* Modbus replies (and a page) still fit, and go before the broker's bytes */
+    mb_client(40001);
+    static const uint8_t reply[] = {0, 1, 0, 0, 0, 5, 1, 3, 2, 0, 7};
+    for (int i = 0; i < 4; i++) CHECK(net_send(&net, 40001, reply, sizeof reply));
+    CHECK(net_send(&net, 40001, big, 2048));
+    clear();
+    F.room = 2048;
+    run(30);
+    int last_client = -1, first_broker = -1;                 /* every client piece before the broker's */
+    for (int i = 0; i < F.ncmd; i++) {
+        if (!strncmp(F.cmd[i], "AT+CIPSEND=1,40001,", 19)) last_client = i;
+        if (first_broker < 0 && !strncmp(F.cmd[i], "AT+CIPSEND=3,", 13)) first_broker = i;
+    }
+    CHECK(find("AT+CIPSEND=1,40001,11") == 0 && last_client < first_broker);
+    CHECK(count("AT+CIPSEND=1,40001,") == 6 && count("AT+CIPSEND=3,") == 3);
+    CHECK(F.sentn == 4 * sizeof reply + 2048 + took && st().send_errors == 0);
+}
+
+static void t_broker_fair(void)
+{
+    b_open();
+    mb_client(40002);
+    CHECK(net_broker_send(&net, big, 2500) == 2500);
+    clear();
+    static const uint8_t reply[] = {0, 1, 0, 0, 0, 5, 1, 3, 2, 0, 7};
+    run(1);                                          /* the first broker piece is on its way */
+    CHECK(net_send(&net, 40002, reply, sizeof reply));
+    run(30);
+    EXPECT(cmds(0), "AT+CIPSEND=3,1024|P1024|AT+CIPSEND=1,40002,11|P11|AT+CIPSEND=3,1024|P1024|AT+CIPSEND=3,452|P452");
+}
+
+static void t_broker_data(void)
+{
+    b_open();
+    b_sock("\x20\x02\x00\x00", 4);
+    run(2);
+    CHECK(evcount("broker data 20020000") == 1 && evcount(" data ") == 1);   /* not a client's */
+    net_broker_close(&net);
+    b_sock("\x30\x00", 2);                           /* closing: dropped */
+    run(1300);
+    CHECK(evcount("broker data") == 1 && evcount("broker data 3000") == 0);
+}
+
+static void t_broker_close(void)
+{
+    b_open();
+    CHECK(net_broker_send(&net, big, 40) == 40);
+    net_broker_close(&net);
+    CHECK(net_broker_state(&net) == NET_BROKER_CLOSING && !net_broker_open(&net, "broker.example", 1883));
+    run(5);
+    EXPECT(cmds(0), "AT+CIPSEND=3,40|P40|AT+CIPSTOP=3|AT");  /* its bytes, then the stop */
+    CHECK(net_broker_state(&net) == NET_BROKER_IDLE && evcount("broker closed") == 0);
+    b_link("DISCONNECTED");                          /* an event for our own close: ignored */
+    run(2);
+    CHECK(evcount("broker closed") == 0 && net_broker_open(&net, "broker.example", 1883));
+    /* closed while CIPSTART is being answered: the stop follows the answer */
+    up();
+    rule_late("AT+CIPSTART=3,*", OK, 1, 3000);
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1100);
+    CHECK(net_broker_state(&net) == NET_BROKER_OPENING);
+    net_broker_close(&net);
+    run(3000);
+    CHECK(count("AT+CIPSTOP=3") == 0);
+    run(1500);
+    CHECK(count("AT+CIPSTOP=3") == 1 && net_broker_state(&net) == NET_BROKER_IDLE && evcount("broker") == 0);
+}
+
+static void t_broker_fail(void)
+{
+    /* the broker ends it */
+    b_open();
+    b_link("DISCONNECTED");
+    run(5);
+    CHECK(evcount("broker closed 0") == 1 && count("AT+CIPSTOP=3") == 1 && net_broker_state(&net) == NET_BROKER_IDLE);
+    /* CIPSTART refused, again and again: CONNECT each time, never a module restart */
+    up();
+    rule("AT+CIPSTART=3,*", ERR, 0, 0, 0);
+    for (int i = 0; i < 5; i++) {
+        CHECK(net_broker_open(&net, "broker.example", 1883));
+        for (int k = 0; k < 5000 && net_broker_state(&net) != NET_BROKER_IDLE; k++) run(1);
+        CHECK(net_broker_state(&net) == NET_BROKER_IDLE);
+    }
+    CHECK(evcount("broker closed 1") == 5 && evcount("power 0") == 0 && st().restarts == 0 && quiet_ok());
+    /* CIPSTART OK, no connection within BROKER_OPEN_MS (45 s) */
+    up();
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1200);                                       /* CIPSTART answered OK */
+    run(44000);
+    CHECK(evcount("broker closed") == 0);
+    run(2000);
+    CHECK(evcount("broker closed 1") == 1);
+    /* closed then failed while connecting: CONNECT */
+    up();
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1200);
+    b_link("CLOSED");
+    run(2);
+    CHECK(evcount("broker closed 1") == 1);
+}
+
+static void t_broker_lost(void)
+{
+    /* WiFi drops: CLOSED; the stop goes once WiFi is back */
+    b_open();
+    outs("\r\n+WEVENT:STATION_DOWN\r\n");
+    run(2);
+    CHECK(evcount("broker closed 0") == 1 && net_broker_state(&net) == NET_BROKER_CLOSING);
+    CHECK(!net_broker_open(&net, "broker.example", 1883));
+    outs("\r\n+WEVENT:STATION_UP\r\n");
+    until_up(20000);
+    run(1300);
+    CHECK(count("AT+CIPSTOP=3") == 1 && net_broker_state(&net) == NET_BROKER_IDLE);
+    /* the module restarts (here: net_start): CLOSED, idle at once, AUTOCONN again */
+    b_open();
+    CHECK(net_broker_send(&net, big, 40) == 40);     /* dropped with the module */
+    net_start(&net, now);
+    CHECK(evcount("broker closed 0") == 1 && net_broker_state(&net) == NET_BROKER_IDLE);
+    until_up(20000);
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    run(1300);
+    CHECK(count("AT+CIPAUTOCONN=3,0") == 1 && count("AT+CIPSEND=3") == 0);
+    /* a broker piece that fails twice: CLOSED, a send error, no module restart */
+    b_open();
+    rule("AT+CIPSEND=3,*", ERR, 0, 2, 0);
+    CHECK(net_broker_send(&net, big, 50) == 50);
+    run(1300);
+    CHECK(count("AT+CIPSEND=3,50") == 2 && evcount("broker closed 0") == 1 && st().send_errors == 1);
+    CHECK(count("AT+CIPSTOP=3") == 1 && st().restarts == 0);
+    /* once: it goes again, fine */
+    b_open();
+    rule("AT+CIPSEND=3,*", ERR, 0, 1, 0);
+    CHECK(net_broker_send(&net, big, 50) == 50);
+    run(10);
+    CHECK(count("AT+CIPSEND=3,50") == 2 && F.sentn == 50 && evcount("broker closed") == 0);
+}
+
 int main(void)
 {
     t_start();
@@ -1239,6 +1483,14 @@ int main(void)
     t_no_ssid();
     t_parser_guard();
     t_configure();
+    t_broker_open();
+    t_broker_send();
+    t_broker_room();
+    t_broker_fair();
+    t_broker_data();
+    t_broker_close();
+    t_broker_fail();
+    t_broker_lost();
     puts("net: ok");
     return 0;
 }
