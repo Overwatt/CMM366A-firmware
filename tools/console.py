@@ -9,26 +9,19 @@ Finds the board by its USB product name, so it never writes to another device.
 Python standard library only.
 """
 import os
-import re
 import select
-import subprocess
 import sys
 import termios
 import time
+
+import usbserial
 
 PRODUCT = "CMM366A"
 PROMPT = b"\r\n> "
 
 
 def find_port():
-    out = subprocess.run(["ioreg", "-r", "-c", "IOUSBHostDevice", "-l", "-w0"],
-                         capture_output=True, text=True).stdout
-    for block in re.split(r"\n(?=\+-o )", out):
-        if f'"USB Product Name" = "{PRODUCT}' in block:
-            m = re.search(r'"IOCalloutDevice" = "([^"]+)"', block)
-            if m:
-                return m.group(1)
-    return None
+    return usbserial.find_port(PRODUCT)
 
 
 def open_raw(port):

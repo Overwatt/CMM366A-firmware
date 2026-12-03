@@ -11,3 +11,4 @@ secrets/
 HANDOFF.md
 # Vendor firmware and tools.
 *.zip
+__pycache__/

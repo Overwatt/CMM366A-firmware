@@ -340,6 +340,8 @@ static void cmd_help(void) {
         "bridge <uart> <baud>    pass bytes USB <-> USART until Ctrl-]\r\n"
         "close                   close the open USART, release its pins\r\n"
         "loop [uart|all] [baud]  send a marker, show what comes back (loopback wire)\r\n"
+        "tx <uart> <baud> <ms> <text> [pin 0|1]  repeat a line, holding a pin only while sending\r\n"
+        "mb <unit> <fc> <addr> <n> [baud]  one Modbus RTU read (FC 1-4) on the RS485 port\r\n"
         "i2cscan [scl] [sda]     I2C address scan, bit-banged (default PB8 PB9)\r\n"
         "spiid <cs>              read a SPI flash JEDEC ID on PA5/PA6/PA7\r\n"
         "eedump [n] [addr]       read-only dump of the I2C EEPROM (default 256 bytes, 0x50)\r\n"
@@ -693,6 +695,79 @@ static void cmd_spiid(int argc, char **argv) {
                (in[1] == 0xFF || in[1] == 0x00) ? " (nothing answered)" : "");
 }
 
+
+
+/* One Modbus RTU read on the RS485 port: USART6 (PC6 TX, PC7 RX), PB12 low = transmit.
+ * Read function codes only (1-4): mb <unit> <fc> <addr> <count> [baud] */
+static uint16_t mb_crc(const uint8_t *d, size_t n) {
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= d[i];
+        for (int b = 0; b < 8; b++) crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0xA001) : (uint16_t)(crc >> 1);
+    }
+    return crc;
+}
+static void cmd_mb(int argc, char **argv) {
+    if (argc < 5) { con_printf("usage: mb <unit> <fc 1-4> <addr> <count> [baud]\r\n"); return; }
+    uint32_t unit = strtoul(argv[1], NULL, 0), fc = strtoul(argv[2], NULL, 0);
+    uint32_t addr = strtoul(argv[3], NULL, 0), count = strtoul(argv[4], NULL, 0);
+    uint32_t baud = argc > 5 ? strtoul(argv[5], NULL, 10) : 9600;
+    if (unit < 1 || unit > 247 || fc < 1 || fc > 4 || addr > 0xFFFF || count < 1 || count > 125) {
+        con_printf("read function codes 1-4 only; unit 1-247, count 1-125\r\n"); return;
+    }
+    const uart_opt_t *o = find_uart("usart6");
+    uart_open(o, baud);
+    uint8_t req[8] = {(uint8_t)unit, (uint8_t)fc, (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(count >> 8), (uint8_t)count};
+    uint16_t crc = mb_crc(req, 6);
+    req[6] = (uint8_t)crc; req[7] = (uint8_t)(crc >> 8);
+    uint8_t junk[64];
+    while (uart_take(junk, sizeof junk)) {}
+    gpio_write(1, 12, 0); gpio_mode(1, 12, 1);      /* PB12 low: transmit */
+    uart_write(req, sizeof req);                    /* returns after TC: the last stop bit is out */
+    gpio_release(1, 12);                            /* the board's pull-up: receive */
+    uint32_t t_sent = ms_ticks;
+    uint8_t rep[260];
+    size_t n = 0;
+    uint32_t last = ms_ticks;
+    while (ms_ticks - t_sent < 1000) {
+        size_t k = uart_take(rep + n, sizeof rep - n);
+        if (k) { n += k; last = ms_ticks; }
+        else if (n && ms_ticks - last > 5) break;   /* 3.5 chars at 9600 is 4 ms */
+        service();
+    }
+    uart_close();
+    con_printf("request %02x %02x %02x %02x %02x %02x %02x %02x\r\nreply  ", req[0], req[1], req[2], req[3], req[4], req[5], req[6], req[7]);
+    for (size_t i = 0; i < n; i++) con_printf(" %02x", rep[i]);
+    int ok = n >= 5 && mb_crc(rep, n - 2) == (uint16_t)(rep[n - 2] | (rep[n - 1] << 8));
+    con_printf("%s  (%u bytes, last one %lu ms after the request)\r\n", n ? (ok ? "  CRC ok" : "  CRC BAD") : " (none)",
+               (unsigned)n, (unsigned long)(n ? last - t_sent : 0));
+}
+
+/* Send a text again and again on a USART for a while, optionally holding a pin at a level
+ * (an RS485 direction pin) only while sending: tx <uart> <baud> <ms> <text> [pin level] */
+static void cmd_tx(int argc, char **argv) {
+    const uart_opt_t *o = argc > 4 ? find_uart(argv[1]) : NULL;
+    pin_t de;
+    int use_de = argc > 6 && parse_pin(argv[5], &de);
+    if (!o || (argc > 6 && !use_de)) { con_printf("usage: tx <uart> <baud> <ms> <text> [pin 0|1]\r\n"); return; }
+    uint32_t baud = (uint32_t)strtoul(argv[2], NULL, 10), ms = (uint32_t)strtoul(argv[3], NULL, 10);
+    uart_open(o, baud);
+    uint32_t sent = 0, heard = 0, t0 = ms_ticks;
+    while (ms_ticks - t0 < ms) {
+        if (use_de) { gpio_write(de.port, de.pin, argv[6][0] == '1'); gpio_mode(de.port, de.pin, 1); }
+        uart_write((const uint8_t *)argv[4], strlen(argv[4]));
+        uart_write((const uint8_t *)"\r\n", 2);
+        if (use_de) gpio_release(de.port, de.pin);
+        sent++;
+        wait_ms(20);
+        uint8_t junk[64];
+        size_t n;
+        while ((n = uart_take(junk, sizeof junk)) != 0) heard += (uint32_t)n;
+    }
+    uart_close();
+    con_printf("sent %lu lines, heard %lu bytes back\r\n", (unsigned long)sent, (unsigned long)heard);
+}
+
 /* Send a marker on a USART and show what comes back (for a loopback wire, or an echoing device). */
 static void cmd_loop(int argc, char **argv) {
     uint32_t baud = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 10) : 9600;
@@ -740,6 +815,8 @@ static void dispatch(char *line) {
     else if (!strcmp(c, "eedump")) cmd_eedump(argc, argv);
     else if (!strcmp(c, "spiid")) cmd_spiid(argc, argv);
     else if (!strcmp(c, "loop")) cmd_loop(argc, argv);
+    else if (!strcmp(c, "tx")) cmd_tx(argc, argv);
+    else if (!strcmp(c, "mb")) cmd_mb(argc, argv);
     else if (!strcmp(c, "dfu")) {
         con_printf("restarting into the ROM bootloader\r\n");
         wait_ms(100);
