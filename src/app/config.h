@@ -1,0 +1,52 @@
+/* config.h — the settings: defaults, checks, the EEPROM slot format, and named access for the
+ * console and the web page. Pure C. */
+#ifndef CONFIG_H
+#define CONFIG_H
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "acl.h"
+
+#define CFG_SSID_MAX   32
+#define CFG_PASS_MAX   64
+#define CFG_SLOT_SIZE  1024
+#define CFG_MAGIC      0x434D4D31u      /* "CMM1" */
+#define CFG_VERSION    1
+enum { CFG_8N1, CFG_8E1, CFG_8O1, CFG_8N2 };
+typedef struct {
+    char     wifi_ssid[CFG_SSID_MAX + 1];
+    char     wifi_pass[CFG_PASS_MAX + 1];
+    uint8_t  web_salt[16];
+    uint8_t  web_hash[32];          /* all zero: no web password set */
+    acl_t    writers;               /* entries all have write=1; n == 0: nobody may write */
+    uint32_t rs485_baud;            /* 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 */
+    uint8_t  rs485_format;          /* CFG_8N1 .. CFG_8N2 */
+    uint16_t rs485_timeout_ms;      /* 50..5000 */
+    uint16_t rs485_turn_ms;         /* 0..1000: quiet on the line before each request */
+    uint16_t mbtcp_port;            /* 1..65535, default 502 */
+    uint16_t http_port;             /* 1..65535, default 80, != mbtcp_port */
+    uint32_t module_baud;           /* 115200 or 460800 */
+} cfg_t;
+void     cfg_defaults(cfg_t *c);    /* empty WiFi, no web password, empty writers, 9600 8N1,
+                                       1000 ms, 0 ms, 502, 80, 115200 */
+bool     cfg_valid(const cfg_t *c);
+uint32_t cfg_crc32(const void *d, size_t n);   /* IEEE 802.3 (zlib's crc32) */
+/* Slot: magic u32, version u16, length u16, seq u32, payload, crc32 u32 over everything before
+ * it. Little-endian, field by field (never memcpy of the struct). Unused bytes 0xFF. */
+void     cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE]);
+bool     cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq); /* also cfg_valid */
+/* Both slots as read: 0 or 1 for the one used (higher seq wins; a seq wrap is fine with
+ * serial-number arithmetic), -1 if neither is valid (then *c = defaults, *seq = 0). */
+int      cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq);
+/* Named settings for console and web: "writers", "rs485_baud", "rs485_format" (8N1 8E1 8O1
+ * 8N2), "rs485_timeout_ms", "rs485_turn_ms", "mbtcp_port", "http_port", "module_baud",
+ * "wifi_ssid", "wifi_pass". writers text: comma-separated addresses or a.b.c.d/nn subnets,
+ * e.g. "192.0.2.10, 192.0.2.0/24"; "" or "none" clears. On error *c is unchanged and err
+ * says why. */
+bool     cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t errlen);
+/* One "name value" line per setting for display, never wifi_pass or the web hash
+ * (wifi_pass shows as "set" or "not set"; the web password likewise as "web_password"). */
+void     cfg_show(const cfg_t *c, void (*line)(void *ctx, const char *text), void *ctx);
+/* writers as text: "192.0.2.10, 192.0.2.0/24" (no role words), or "" when empty. */
+void     cfg_writers_text(const cfg_t *c, char out[ACL_TEXT]);
+#endif

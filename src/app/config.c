@@ -1,0 +1,266 @@
+/* config.c — see config.h. Pure C; tests/test_config.c. */
+#include "config.h"
+#include <stdio.h>
+#include <string.h>
+
+#define PAYLOAD_LEN (33 + 65 + 16 + 32 + 4 + ACL_MAX * 6 + 4 + 1 + 2 + 2 + 2 + 2 + 4)
+#define HDR_LEN     12
+#define BODY_LEN    (HDR_LEN + PAYLOAD_LEN)
+
+static const uint32_t bauds[] = { 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
+static const char *const formats[] = { "8N1", "8E1", "8O1", "8N2" };
+
+void cfg_defaults(cfg_t *c)
+{
+    memset(c, 0, sizeof *c);
+    c->rs485_baud = 9600; c->rs485_format = CFG_8N1;
+    c->rs485_timeout_ms = 1000; c->rs485_turn_ms = 0;
+    c->mbtcp_port = 502; c->http_port = 80; c->module_baud = 115200;
+}
+
+/* NUL within the array, printable ASCII, no commas (the module's AT commands are comma-separated). */
+static bool str_ok(const char *s, size_t cap, size_t min, size_t max)
+{
+    size_t n = 0;
+    while (n < cap && s[n]) {
+        if (s[n] < 0x20 || s[n] > 0x7E || s[n] == ',') return false;
+        n++;
+    }
+    return n < cap && n >= min && n <= max;
+}
+
+static bool pass_ok(const char *s, size_t cap)
+{
+    if (!str_ok(s, cap, 0, CFG_PASS_MAX)) return false;
+    size_t n = strlen(s);
+    return n == 0 || n >= 8;
+}
+
+bool cfg_valid(const cfg_t *c)
+{
+    if (!str_ok(c->wifi_ssid, sizeof c->wifi_ssid, 0, CFG_SSID_MAX)) return false;
+    if (!pass_ok(c->wifi_pass, sizeof c->wifi_pass)) return false;
+    if (!acl_valid(&c->writers)) return false;
+    for (uint32_t i = 0; i < c->writers.n; i++) if (!c->writers.e[i].write) return false;
+    bool b = false;
+    for (size_t i = 0; i < sizeof bauds / sizeof *bauds; i++) if (c->rs485_baud == bauds[i]) b = true;
+    if (!b || c->rs485_format > CFG_8N2) return false;
+    if (c->rs485_timeout_ms < 50 || c->rs485_timeout_ms > 5000 || c->rs485_turn_ms > 1000) return false;
+    if (c->mbtcp_port == 0 || c->http_port == 0 || c->mbtcp_port == c->http_port) return false;
+    return c->module_baud == 115200 || c->module_baud == 460800;
+}
+
+uint32_t cfg_crc32(const void *d, size_t n)
+{
+    const uint8_t *p = d;
+    uint32_t crc = 0xFFFFFFFFu;
+    while (n--) {
+        crc ^= *p++;
+        for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+/* Little-endian writer and reader over a byte buffer. */
+static uint8_t *put_u8(uint8_t *p, uint8_t v)   { *p++ = v; return p; }
+static uint8_t *put_u16(uint8_t *p, uint16_t v) { *p++ = (uint8_t)v; *p++ = (uint8_t)(v >> 8); return p; }
+static uint8_t *put_u32(uint8_t *p, uint32_t v) { p = put_u16(p, (uint16_t)v); return put_u16(p, (uint16_t)(v >> 16)); }
+static uint8_t *put_bytes(uint8_t *p, const void *s, size_t n) { memcpy(p, s, n); return p + n; }
+static uint8_t get_u8(const uint8_t **p)   { return *(*p)++; }
+static uint16_t get_u16(const uint8_t **p) { uint16_t v = (uint16_t)(*p)[0] | (uint16_t)((*p)[1] << 8); *p += 2; return v; }
+static uint32_t get_u32(const uint8_t **p) { uint32_t lo = get_u16(p); return lo | ((uint32_t)get_u16(p) << 16); }
+static void get_bytes(const uint8_t **p, void *d, size_t n) { memcpy(d, *p, n); *p += n; }
+
+void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
+{
+    memset(out, 0xFF, CFG_SLOT_SIZE);
+    uint8_t *p = out;
+    p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_LEN); p = put_u32(p, seq);
+    p = put_bytes(p, c->wifi_ssid, sizeof c->wifi_ssid);
+    p = put_bytes(p, c->wifi_pass, sizeof c->wifi_pass);
+    p = put_bytes(p, c->web_salt, sizeof c->web_salt);
+    p = put_bytes(p, c->web_hash, sizeof c->web_hash);
+    p = put_u32(p, c->writers.n);
+    for (int i = 0; i < ACL_MAX; i++) {
+        p = put_u32(p, c->writers.e[i].ip); p = put_u8(p, c->writers.e[i].bits); p = put_u8(p, c->writers.e[i].write);
+    }
+    p = put_u32(p, c->rs485_baud); p = put_u8(p, c->rs485_format);
+    p = put_u16(p, c->rs485_timeout_ms); p = put_u16(p, c->rs485_turn_ms);
+    p = put_u16(p, c->mbtcp_port); p = put_u16(p, c->http_port);
+    p = put_u32(p, c->module_baud);
+    put_u32(p, cfg_crc32(out, BODY_LEN));
+}
+
+bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
+{
+    const uint8_t *p = in;
+    if (get_u32(&p) != CFG_MAGIC || get_u16(&p) != CFG_VERSION || get_u16(&p) != PAYLOAD_LEN) return false;
+    uint32_t s = get_u32(&p);
+    const uint8_t *q = in + BODY_LEN;
+    if (get_u32(&q) != cfg_crc32(in, BODY_LEN)) return false;
+    cfg_t t;
+    memset(&t, 0, sizeof t);
+    get_bytes(&p, t.wifi_ssid, sizeof t.wifi_ssid);
+    get_bytes(&p, t.wifi_pass, sizeof t.wifi_pass);
+    get_bytes(&p, t.web_salt, sizeof t.web_salt);
+    get_bytes(&p, t.web_hash, sizeof t.web_hash);
+    t.writers.n = get_u32(&p);
+    for (int i = 0; i < ACL_MAX; i++) {
+        t.writers.e[i].ip = get_u32(&p); t.writers.e[i].bits = get_u8(&p); t.writers.e[i].write = get_u8(&p);
+    }
+    t.rs485_baud = get_u32(&p); t.rs485_format = get_u8(&p);
+    t.rs485_timeout_ms = get_u16(&p); t.rs485_turn_ms = get_u16(&p);
+    t.mbtcp_port = get_u16(&p); t.http_port = get_u16(&p);
+    t.module_baud = get_u32(&p);
+    if (!cfg_valid(&t)) return false;
+    *c = t; *seq = s;
+    return true;
+}
+
+int cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
+{
+    cfg_t ca, cb; uint32_t sa = 0, sb = 0;
+    bool va = cfg_decode(a, &ca, &sa), vb = cfg_decode(b, &cb, &sb);
+    if (va && (!vb || (int32_t)(sa - sb) >= 0)) { *c = ca; *seq = sa; return 0; }
+    if (vb) { *c = cb; *seq = sb; return 1; }
+    cfg_defaults(c); *seq = 0;
+    return -1;
+}
+
+static bool fail(char *err, size_t n, const char *msg)
+{
+    if (err && n) snprintf(err, n, "%s", msg);
+    return false;
+}
+
+/* Whole-string decimal, no sign, no spaces, at most 9 digits. */
+static bool num(const char *s, uint32_t *v)
+{
+    size_t n = strlen(s);
+    if (n == 0 || n > 9) return false;
+    uint32_t x = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        x = x * 10 + (uint32_t)(s[i] - '0');
+    }
+    *v = x;
+    return true;
+}
+
+/* Comma-separated addresses or subnets -> acl text with every entry "write". */
+static bool writers_set(cfg_t *t, const char *value, char *err, size_t errlen)
+{
+    char text[ACL_TEXT + 64];
+    size_t used = 0;
+    acl_t a;
+    memset(&a, 0, sizeof a);
+    text[0] = 0;
+    if (strcmp(value, "none") != 0 && value[0] != 0) {
+        const char *p = value;
+        for (;;) {
+            while (*p == ' ') p++;
+            char tok[24];
+            size_t n = 0;
+            while (*p && *p != ',' && *p != ' ') {
+                if (n >= 20 || !((*p >= '0' && *p <= '9') || *p == '.' || *p == '/'))
+                    return fail(err, errlen, "writers: use addresses like 192.0.2.10 or subnets like 192.0.2.0/24, comma separated");
+                tok[n++] = *p++;
+            }
+            tok[n] = 0;
+            while (*p == ' ') p++;
+            if (n == 0 || (*p && *p != ','))
+                return fail(err, errlen, "writers: use addresses like 192.0.2.10 or subnets like 192.0.2.0/24, comma separated");
+            if (used + n + 9 >= sizeof text) return fail(err, errlen, "writers: too many entries");
+            used += (size_t)snprintf(text + used, sizeof text - used, "%s%s write", used ? ", " : "", tok);
+            if (!*p) break;
+            p++;
+        }
+        if (!acl_parse(&a, text)) return fail(err, errlen, "writers: bad address or subnet, or more than 8 entries");
+    }
+    t->writers = a;
+    return true;
+}
+
+static bool text_set(char *dst, size_t cap, const char *v, bool is_pass, char *err, size_t errlen)
+{
+    size_t max = cap - 1;
+    if (strlen(v) > max) return fail(err, errlen, is_pass ? "wifi_pass: at most 64 characters" : "wifi_ssid: at most 32 characters");
+    if (!str_ok(v, strlen(v) + 1, 0, max)) return fail(err, errlen, "only printable ASCII, no commas");
+    if (is_pass && v[0] && strlen(v) < 8) return fail(err, errlen, "wifi_pass: 8 to 64 characters, or empty for an open network");
+    memcpy(dst, v, strlen(v) + 1);
+    return true;
+}
+
+bool cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t errlen)
+{
+    cfg_t t = *c;
+    uint32_t v;
+    if (err && errlen) err[0] = 0;
+    if (!name || !value) return fail(err, errlen, "missing name or value");
+    if (!strcmp(name, "writers")) {
+        if (!writers_set(&t, value, err, errlen)) return false;
+    } else if (!strcmp(name, "rs485_format")) {
+        int i;
+        for (i = 0; i < 4 && strcmp(value, formats[i]); i++) ;
+        if (i == 4) return fail(err, errlen, "rs485_format: one of 8N1 8E1 8O1 8N2");
+        t.rs485_format = (uint8_t)i;
+    } else if (!strcmp(name, "wifi_ssid")) {
+        if (!text_set(t.wifi_ssid, sizeof t.wifi_ssid, value, false, err, errlen)) return false;
+    } else if (!strcmp(name, "wifi_pass")) {
+        if (!text_set(t.wifi_pass, sizeof t.wifi_pass, value, true, err, errlen)) return false;
+    } else {
+        if (!strcmp(name, "rs485_baud") || !strcmp(name, "rs485_timeout_ms") || !strcmp(name, "rs485_turn_ms") ||
+            !strcmp(name, "mbtcp_port") || !strcmp(name, "http_port") || !strcmp(name, "module_baud")) {
+            if (!num(value, &v)) return fail(err, errlen, "expected a plain number");
+            if (v > 0xFFFFFFFFu) return fail(err, errlen, "number too large");
+            if (!strcmp(name, "rs485_baud")) t.rs485_baud = v;
+            else if (!strcmp(name, "module_baud")) t.module_baud = v;
+            else if (v > 65535) return fail(err, errlen, "number too large (max 65535)");
+            else if (!strcmp(name, "rs485_timeout_ms")) t.rs485_timeout_ms = (uint16_t)v;
+            else if (!strcmp(name, "rs485_turn_ms")) t.rs485_turn_ms = (uint16_t)v;
+            else if (!strcmp(name, "mbtcp_port")) t.mbtcp_port = (uint16_t)v;
+            else t.http_port = (uint16_t)v;
+        } else return fail(err, errlen, "unknown setting");
+    }
+    if (!cfg_valid(&t)) {
+        if (!strcmp(name, "rs485_baud")) return fail(err, errlen, "rs485_baud: 1200 2400 4800 9600 19200 38400 57600 115200");
+        if (!strcmp(name, "module_baud")) return fail(err, errlen, "module_baud: 115200 or 460800");
+        if (!strcmp(name, "rs485_timeout_ms")) return fail(err, errlen, "rs485_timeout_ms: 50 to 5000");
+        if (!strcmp(name, "rs485_turn_ms")) return fail(err, errlen, "rs485_turn_ms: 0 to 1000");
+        if (!strcmp(name, "mbtcp_port") || !strcmp(name, "http_port"))
+            return fail(err, errlen, "ports: 1 to 65535, and mbtcp_port and http_port must differ");
+        return fail(err, errlen, "value not allowed");
+    }
+    *c = t;
+    return true;
+}
+
+void cfg_writers_text(const cfg_t *c, char out[ACL_TEXT])
+{
+    acl_text(&c->writers, out);
+    /* acl_text writes "<addr> write, ..."; drop the role words. */
+    char *w = out;
+    for (const char *r = out; *r; ) {
+        if (!strncmp(r, " write", 6) && (r[6] == ',' || r[6] == 0)) r += 6;
+        else *w++ = *r++;
+    }
+    *w = 0;
+}
+
+void cfg_show(const cfg_t *c, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    char b[ACL_TEXT + 16], w[ACL_TEXT];
+    static const uint8_t zero[32];
+    cfg_writers_text(c, w);
+    snprintf(b, sizeof b, "writers %s", w[0] ? w : "none"); line(ctx, b);
+    snprintf(b, sizeof b, "rs485_baud %lu", (unsigned long)c->rs485_baud); line(ctx, b);
+    snprintf(b, sizeof b, "rs485_format %s", c->rs485_format < 4 ? formats[c->rs485_format] : "?"); line(ctx, b);
+    snprintf(b, sizeof b, "rs485_timeout_ms %u", c->rs485_timeout_ms); line(ctx, b);
+    snprintf(b, sizeof b, "rs485_turn_ms %u", c->rs485_turn_ms); line(ctx, b);
+    snprintf(b, sizeof b, "mbtcp_port %u", c->mbtcp_port); line(ctx, b);
+    snprintf(b, sizeof b, "http_port %u", c->http_port); line(ctx, b);
+    snprintf(b, sizeof b, "module_baud %lu", (unsigned long)c->module_baud); line(ctx, b);
+    snprintf(b, sizeof b, "wifi_ssid %s", c->wifi_ssid); line(ctx, b);
+    snprintf(b, sizeof b, "wifi_pass %s", c->wifi_pass[0] ? "set" : "not set"); line(ctx, b);
+    snprintf(b, sizeof b, "web_password %s", memcmp(c->web_hash, zero, 32) ? "set" : "not set"); line(ctx, b);
+}
