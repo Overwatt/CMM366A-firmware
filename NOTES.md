@@ -1,0 +1,213 @@
+# CMM366A-WiFi: notes
+
+Facts gathered so far, with where each came from and how sure we are.
+Source "manual" = `CMM366AWIFI.pdf` (SmartGen user manual v1.1, 2022-08-22, 17 pages).
+The manual is copyrighted "all rights reserved": keep it out of any public repo.
+
+## From the manual
+
+**Ports**
+- RS485 (isolated), terminals 8 B(-), 9 A(+), 10 SCR.
+- RS232, terminals 11 RX, 12 TX, 13 GND.
+- LINK: SmartGen's own port. The wiring figure shows GND, VCC, RX and TX on a small
+  8-way header, so it is probably a TTL UART.
+- USB host (type A): talks to the controller's USB port.
+- USB device (type B): to a PC running SmartGen's configuration software.
+- So the MCU needs about four UARTs (RS485, RS232, LINK, WiFi module) plus two USB
+  controllers. The F205 has six U(S)ARTs, OTG FS and OTG HS with an internal FS PHY,
+  which fits.
+- 2 dry-contact inputs (terminals 3 and 4, active to B-) and 1 relay with NO/COM/NC
+  (terminals 5 to 7, 1 A at 30 V DC).
+- Power 8 to 35 V DC from the starter battery (terminals 1 B-, 2 B+). Draws 2 W idle and up to 5 W.
+- 6 LEDs: POWER/ALARM (green or red), then RS485, USB, WIFI, LINK and RS232 (red).
+- One button in a hole: hold 1 s for a lamp test, 10 s for a factory reset (then it has to be
+  configured again with the PC software).
+
+**How stock works**
+- The module logs in to the SmartGen cloud, by default `www.monitoryun.com` port 91 with
+  security code `123456`. It uploads JSON with "a compression algorithm".
+- The cloud tells the module which controller protocol to use. The controller model, port, baud
+  rate and Modbus ID are set **on the cloud platform**, not on the module, and the module must
+  reboot after a change.
+- **The cloud can start and stop the generator.** Input function 2, "Remote Control Inhibited",
+  blocks cloud start and stop while it is active. Relay function 8 is "Remote Control Output",
+  driven from the cloud with a fixed 20 s delay.
+- Settings over USB: DHCP or static IP, a MAC address, SSID and password, site name, server
+  URL and port, security code, a manual location (the "GPS"), and the input and relay functions.
+  The software also shows the hardware version, the firmware version and date, the module time,
+  and the Module ID with its login password.
+- The manual's sample unit: hardware V1.2, software V1.0, issued 2017-12-20.
+
+**Clues**
+- **The default MAC is `00.08.DC.01.02.03`, and the screenshot shows `00-08-DC-…`.
+  `00:08:DC` is WIZnet's OUI.** The WiFi part may be a WIZnet WizFi module, or the code may be
+  shared with the Ethernet model (CMM366A-ET), which probably uses a WIZnet W5500 chip. The
+  troubleshooting table even says "Ethernet parameters" and "cable". The photos will settle it.
+  Confidence: medium.
+- **The Module ID is the STM32 96-bit UID.** The sample ID `3830…0037` is 12 bytes. Read
+  backwards, it gives wafer X/Y 0x37/0x56, wafer 9 and an ASCII lot number, which is ST's UID
+  layout. So the cloud identity comes from the chip UID. Confidence: high. A real unit's ID is
+  private: keep it out of the repo.
+
+## From the board photos (2026-12-02)
+
+- **MCU: STM32F205RET6** (ST logo, LQFP64), as the user said. Confidence: high.
+- **WiFi: MXCHIP EMC3290-S**, label "ZJ6", date code X2408, CMIIT ID 2023AP9061(M). The FCC
+  datasheet (FCC ID P53-EMC3290, v0.5) says it is a **Realtek RTL8720DF** (AmebaD: two Arm
+  cores, dual-band 2.4/5 GHz WiFi, BLE 5.0, flash inside the module). It has an IPEX antenna
+  connector. MXCHIP modules usually ship with MXCHIP's AT firmware over UART, so stock probably
+  drives it with AT commands; the dump will show which. So the `00:08:DC` MAC clue was a red
+  herring, or is left over from the Ethernet model's code. The label also carries a 12-hex-digit
+  number, probably the module's MAC: private, never in the repo. Confidence: high on the part,
+  medium on AT over UART.
+- This unit was built in 2024 or later, so it is newer hardware than the manual's 2017 sample.
+- **J5**: a 2×4 SMD box header, pin 1 marked, next to the power supply (10 µH inductor, R41
+  and R43 10 k). The manual's LINK figure shows a 2×4 header, so J5 is probably the **LINK
+  port**, not SWD. Confidence: medium.
+- The board looks conformally coated (glossy), so test pads may need the coating scraped off.
+- **J5 may be the debug header instead** (the user's guess, 2026-12-02). It sits between the
+  lamp-test button and the bottom terminal block. The LINK cut-out in the case is in about the
+  same place, so a continuity check decides it: J5's 8 pins against MCU pins 46 (PA13 SWDIO),
+  49 (PA14 SWCLK), 7 (NRST), 60 (BOOT0), 42/43 (PA9/PA10, the ROM bootloader's USART1), VDD
+  and ground.
+- **J5 tested 2026-12-02: not the STM32's programming header.**
+  - Voltages with the board on USB: one pin 3.3 V (VAPP read 3.29 V), one ground, one about
+    3.4 V, one 3.7 V, one 4.5 V, and three near 0 V.
+  - SWD did not connect with SWDIO on the 3.4 V pin and SWCLK on two of the 0 V pins.
+  - None of the three 0 V pins is BOOT0: pulled to 3.3 V through 1 kΩ, the stock firmware
+    still booted.
+  - Guess: J5 serves another part, perhaps the 4G model's modem, since 3.7 to 4.5 V suits a
+    modem supply.
+  - Next: wires straight to the STM32's legs 46 and 49 (and 7, NRST).
+- **ROM bootloader reached, 2026-12-02.** The user pulled BOOT0 high on the chip, and the
+  board came up as "STM32 BOOTLOADER" (0483:df11, DFU v1.1a, bcdDevice 0x2200) on its own USB
+  port. So the USB port is PA11/PA12 (OTG FS) and the crystal suits the ROM DFU. That is a
+  recovery path that can't be erased.
+  - Alternates: 0 internal flash `0x08000000 04*016Kg,01*064Kg,07*128Kg`, which is 1 MB: the
+    ROM's generic F2 string, not proof of the size; 1 option bytes `0x1FFFC000`; 2 OTP
+    `0x1FFF7800`; 3 device feature.
+  - The DFU serial comes from the chip UID: private, never in the repo.
+- **Flash is read-protected (RDP level 1), inferred with high confidence.** Every DfuSe
+  Set Address Pointer (for flash and for the option bytes) is refused with dfuERROR /
+  errVENDOR, which is how the ST bootloader answers while read protection is on (AN3156). It
+  is not level 2, because level 2 disables the ROM bootloader, and that ran. Not yet confirmed
+  over SWD (FLASH_OPTCR).
+  - **Do not send DFU "read unprotect"** (or dfu-util `:unprotect`, or an option-byte
+    change): it mass-erases the flash, and stock is gone.
+  - Per the project rules: stopped and told the user. The ways forward are the user's call.
+- **Stock erased, 2026-12-02, with the user's go.** The user accepted losing SmartGen's
+  firmware ("it's been sitting in a box for a year").
+  - Sent DFU read-unprotect: `dfu-util -d 0483:df11 -a 0 -s 0x08000000:unprotect:force -D <dummy>`.
+  - Checked afterwards over DFU:
+    - option bytes `f3aa 0c55 f3aa 0c55 ffff 0000 ffff 0000`: RDP 0xAA (level 0);
+      USER 0xF3, so BOR level 3, WDG_SW=1 (software watchdog), nRST_STOP=1, nRST_STDBY=1;
+      WRP 0x0FFF (no sector write-protected);
+    - flash 0x08000000 to +512 KB all 0xFF;
+    - OTP 528 bytes all 0xFF (never used).
+- **The supercap keeps the STM32 powered after USB is unplugged**, so a replug does not restart
+  it. To enter the ROM bootloader: hold the BOOT0 button and pulse NRST (pin 7) to ground.
+  Our firmware should offer a "restart into the bootloader" command, so that updates don't
+  need hands on the board.
+- Other parts:
+  - a CR2032 holder (the RTC backup, so VBAT);
+  - a VINATech VEC5R4504QG supercapacitor (5.4 V, 0.45 F), probably hold-up power for a
+    power-fail alarm;
+  - an isolated RS485 transceiver module marked "M485", date 240918, V201;
+  - the lamp-test/reset button;
+  - a 10 µH buck inductor;
+  - LEDs down the right edge.
+- STM32F205 LQFP64 power pins: VDD 19, 32, 48, 64; VSS 18, 63; VCAP 31, 47; VBAT 1.
+
+## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
+
+The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
+of a public repo. Which firmware the module actually runs is unknown until we ask it
+(`AT+FWVER?`).
+
+- **Format:** `AT+<CMD>[=|?|=?][params]\r`. Replies are `\r\n+CMD:params\r\n` then `OK` or
+  `ERROR`. Events arrive as `\r\n+<TYPE>:params\r\n`, where TYPE is WEVENT, CIPEVENT or
+  MQTTEVENT; they are switched on and off with `AT+WEVENT=ON|OFF`, `AT+CIPEVENT=ON|OFF` and
+  `AT+MQTTEVENT=ON|OFF`.
+  - **The event payload formats are not in this PDF.** The manual points to a separate "EVENT
+    Event Message" page.
+- **Settings persist** unless `AT+FLASHLOCK=ON`.
+- **UART:** `AT+UART=<baud>,<bits>,<stop>,<NONE|ODD|EVEN>,<NONE|CTS|RTS|CTSRTS>` takes effect
+  after a restart; 4800 to 921600 baud. `AT+UARTE=ON|OFF` sets echo. `AT+UARTFOMAT=<len>,<ms>`
+  sets transparent-mode framing (default 1024 bytes / 100 ms).
+- **System:** `AT+FWVER?`, `AT+WFVER`, `AT+WMAC`, `AT+REBOOT`, `AT+FACTORY`, `AT+SYSTIME?`,
+  `AT+MEMFREE?`, `AT+HOSTNAME=` (from firmware A270), `AT+WIFILED=<io>` and
+  `AT+TCPIPLED=<io>` (the module's own LED pins).
+- **WiFi station:** `AT+WJAP=<ssid>,<key>` (effective at once), `AT+WJAP?` (ssid, bssid,
+  channel, rssi), `AT+WJAPS` (STATION_UP / STATION_DOWN / CONNECTING, plus error codes),
+  `AT+WJAPQ`, `AT+WDHCP=ON|OFF`, `AT+WJAPIP=<ip>,<mask>,<gw>[,<dns>]` (after a restart),
+  `AT+WSCAN`. There is also a SoftAP: `AT+WSAP=<ssid>,<key>`, `AT+WSAPIP`.
+- **Sockets: 5 ids (0 to 4).**
+  `AT+CIPSTART=<id>,tcp_server,<local_port>` | `tcp_client,<host>,<rport>[,<lport>]` |
+  `ssl_client,...` | `udp_unicast,...` | `udp_broadcast,...`.
+  - `AT+CIPSTOP=<id>[,<remote_port>]`, `AT+CIPSTATUS=<id>`,
+    `AT+CIPAUTOCONN=<id>,0|1` (defaults to 1, so connections persist across restarts).
+  - **A tcp_server is one id, and its clients are told apart by remote port only.**
+    - Send: `AT+CIPSEND=<id>[,<remote_port>],<len>.<data>`, length-prefixed, so binary-safe;
+      the reply is `+OK`.
+    - Receive: `AT+CIPRECVCFG=0` means poll with `AT+CIPRECV=<id>,<port>,<len>`, answered by
+      `+CIPRECV=<len>,<data>`. `AT+CIPRECVCFG=1` pushes data automatically, in a format not
+      shown here.
+    - `AT+CIPSENDRAW` enters transparent mode.
+  - **It doesn't say how a client's IP address is reported.** The IP write limit depends on
+    that, so we need the event page (or a test).
+- **TLS:** `AT+SSLCERTSET=<0 root|1 client|2 key|3 CRL>` then the PEM and Ctrl-Z, and
+  `AT+CIPSSLOPT=<id>,<verify root>,<verify client>`.
+- **MQTT, in the module:**
+  - setup: `AT+MQTTSOCK=<host>,<port>`, `AT+MQTTAUTH=<user>,<pass>`, `AT+MQTTCID=<id>`,
+    `AT+MQTTKEEPALIVE=<s>`, `AT+MQTTRECONN=ON`, `AT+MQTTAUTOSTART=ON|OFF`,
+    `AT+MQTTSSL=ON|OFF`, `AT+MQTTCAVERIFY=<root>,<client>`, `AT+MQTTEVENT=ON`;
+  - connection: `AT+MQTTSTART`, `AT+MQTTCLOSE`, `AT+MQTTSTATUS=connect|subscribe,<id>|publish`;
+  - subscribe: `AT+MQTTSUB=<id 0-5>,<topic>,<qos>` (6 subscriptions), `AT+MQTTUNSUB=<id>`;
+  - publish: `AT+MQTTPUB=<topic>,<qos>` then `AT+MQTTSEND=<len>`, `>`, the data. **There is
+    no retain flag and no will message**, which matters for Home Assistant discovery (retained
+    config) and availability (LWT).
+  - How received messages are reported is not in this PDF.
+- **Other:** SNTP (`AT+SNTPCFG`, `AT+SNTPTIME`), an HTTP client and file download, BLE, and
+  Easylink/Airkiss provisioning.
+
+## The genset controller (from RAR/esphome-smartgen-hsc941)
+
+- **SmartGen HSC941**, Modbus RTU over RS485, **9600 8N1, slave address 1** (the
+  component's defaults). The source is `docs/HSC941_Protocol_en.pdf` in that repo.
+- Reads it uses: FC01 coils 0 to 87 (44 status and alarm flags), and FC03 holding registers
+  0x0007 to 0x0041 (59 values: voltages, currents, temperatures, power, run time).
+  Configuration parameters are 0x0042 to 0x00E9 (168 registers), read on demand.
+- **Writes: FC05 coils 0 Start, 1 Stop, 3 Auto, 4 Manual, 5 Gen switch off, 6 Gen switch
+  on, 7 Fault reset.** Our firmware must not send these unless the user decides it should.
+- Polled every 5 s; reported disconnected after 5 failures in a row.
+- The protocol doc states 9600 baud, no parity, 1 stop bit; it also mentions a 2-stop-bit frame.
+- From the GenSet Wiring session (2026-12-02):
+  - the HSC941 is for a Kohler 10RY being converted (12 V system). It is **not installed and
+    not in service**;
+  - its RS485 is on terminals 27 (B-), 28 (A+) and 29 (COM/screen). It is **unwired: nothing is
+    on the bus yet**;
+  - the controller address (parameter 49) defaults to 1; the unit's own setting hasn't been
+    checked;
+  - the HSC941 has no RS232 or LINK port, and its USB is for PC configuration;
+  - remote start is wired from the ATS contact to DI1, not done over Modbus;
+  - no power or fuse has been allocated for a CMM366A yet.
+- The HSC941 has **one RS485 port**, so only one Modbus master can use it. How the ESPHome
+  board and the CMM366A share it is up to the user.
+
+## Stopbit (Overwatt/stopbit) parts that map here
+
+- Stopbit already has Modbus TCP gateway ports, devices it polls itself with MQTT and Home
+  Assistant discovery ("profiles"), and access lists by address (read, or read and write).
+  An HSC941 profile would fit the same shape.
+- The difference: Stopbit runs lwIP on an Ethernet MAC. Here there is no MAC, so TCP/IP lives
+  in the EMC3290's AT firmware, unless we replace that too, which is hard: it is a soldered
+  module with its own download UART.
+
+## Still unknown
+
+- Which EMC3290 pins the STM32 uses (UART? which USART?), and the AT dialect.
+- RDP level, an SWD header, BOOT0, an external watchdog.
+- The pin map.
+- How the PC software talks over USB (HID, CDC or mass storage), and whether firmware updates
+  use the same path.
+- The cloud protocol on port 91.
