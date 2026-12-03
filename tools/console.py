@@ -2,6 +2,9 @@
 """Run commands on the CMM366A console over USB serial and print the replies.
 
 usage: tools/console.py "cmd" ["cmd" ...]    run each command, print its reply
+       tools/console.py "cmd|answer|answer"   answer the command's prompts in turn
+       tools/console.py --wifi-from FILE      run `wifi` with ssid= and password= from FILE;
+                                              neither is printed
        tools/console.py --port               print the serial device and exit
 Interactive use: screen $(tools/console.py --port)   (Ctrl-A K quits)
 
@@ -55,9 +58,17 @@ def read_until(fd, marker, timeout):
     return buf, False
 
 
-def run(fd, cmd, timeout):
+def run(fd, cmd, timeout, answers=()):
     os.write(fd, cmd.encode() + b"\r")
+    pre = b""
+    for a in answers:                  # each prompt ends in ": "
+        got, ok = read_until(fd, b": ", timeout)
+        pre += got
+        if not ok:
+            break
+        os.write(fd, a.encode() + b"\r")
     buf, ok = read_until(fd, PROMPT, timeout)
+    buf = pre + buf
     text = buf.decode(errors="replace")
     if ok:
         text = text[: -len(PROMPT)]
@@ -76,14 +87,24 @@ def main():
         return
     if not port:
         sys.exit("no CMM366A console on USB")
+    hide = []
+    cmds = sys.argv[1:]
+    if cmds[:1] == ["--wifi-from"]:
+        vals = dict(l.rstrip("\r\n").split("=", 1) for l in open(cmds[1]) if "=" in l)
+        hide = [(vals["ssid"], "<ssid>"), (vals["password"], "<key>")]
+        cmds = [("wifi", [vals["ssid"], vals["password"]])] + cmds[2:]
     fd = open_raw(port)
     try:
         read_until(fd, b"\x00", 0.2)            # drain
         os.write(fd, b"\r")                      # an empty line gives a prompt
         read_until(fd, PROMPT, 2)
-        for cmd in sys.argv[1:]:
+        for item in cmds:
+            cmd, answers = item if isinstance(item, tuple) else (item.split("|")[0], item.split("|")[1:])
             slow = cmd.split()[0] in ("scan", "watch", "blink", "pins", "eedump", "eeprom")
-            out, ok = run(fd, cmd, 120 if slow else 10)
+            out, ok = run(fd, cmd, 120 if slow else 10, answers)
+            for secret, label in hide:
+                if secret:
+                    out = out.replace(secret, label)
             print(f"> {cmd}")
             if out:
                 print(out)
