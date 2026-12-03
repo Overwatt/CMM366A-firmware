@@ -5,7 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* False if the generator reported a seed or clock error (the bytes are then not to be used). */
+/* False if the generator reported a seed or clock error, gave no word within 10 ms, or repeated
+ * a word (the bytes are then not to be used; the next call restarts it). */
 bool rng_bytes(uint8_t *d, size_t n);
 
 #endif

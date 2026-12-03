@@ -162,7 +162,7 @@ static const char *reason(int code)
 static bool known_code(int code)
 {
     return code == 200 || code == 400 || code == 403 || code == 404 || code == 405 || code == 409 ||
-           code == 413 || code == 429;
+           code == 413 || code == 429 || code == 500;
 }
 
 /* Headers plus (when body_copy) the body, into out. Returns 0 if it does not fit. */

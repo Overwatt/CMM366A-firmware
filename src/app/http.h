@@ -22,8 +22,8 @@ bool http_form_get(const http_req_t *r, const char *name, char *out, size_t outl
 typedef struct {
     void (*status_json)(void *ctx, char *out, size_t outlen);    /* GET /api/status */
     void (*settings_json)(void *ctx, char *out, size_t outlen);  /* GET /api/settings */
-    /* POST /api/settings and /api/password: return HTTP status (200, 400, 403, 429, 409) and a
-     * short JSON body {"ok":bool,"error":"..."} in out. */
+    /* POST /api/settings and /api/password: return HTTP status (200, 400, 403, 409, 429, 500)
+     * and a short JSON body {"ok":bool,"error":"..."} in out. */
     int  (*post_settings)(void *ctx, const http_req_t *r, char *out, size_t outlen);
     int  (*post_password)(void *ctx, const http_req_t *r, char *out, size_t outlen);
     const uint8_t *page; size_t page_len;                         /* gzip'd index.html */

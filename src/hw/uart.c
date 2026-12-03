@@ -12,10 +12,17 @@ typedef struct {
 static size_t ring_used(const ring_t *r) { return (uint16_t)(r->head - r->tail) & (r->size - 1); }
 static size_t ring_free(const ring_t *r) { return r->size - 1 - ring_used(r); }
 
+/* buf isn't volatile, so the compiler could move its accesses across the volatile index ones;
+ * a compiler barrier keeps each data access on its side of the index update (one core, in
+ * order: no hardware barrier needed). */
+#define BARRIER() __asm volatile("" ::: "memory")
+
 static size_t ring_get(ring_t *r, uint8_t *d, size_t max) {
     size_t n = 0;
     while (n < max && r->tail != r->head) {
+        BARRIER();                                   /* the data only after head showed it */
         d[n++] = r->buf[r->tail];
+        BARRIER();                                   /* ... and read before tail frees it */
         r->tail = (uint16_t)((r->tail + 1) & (r->size - 1));
     }
     return n;
@@ -24,6 +31,7 @@ static size_t ring_get(ring_t *r, uint8_t *d, size_t max) {
 static void ring_put_all(ring_t *r, const uint8_t *d, size_t n) {   /* caller checked room */
     for (size_t i = 0; i < n; i++) {
         r->buf[r->head] = d[i];
+        BARRIER();                                   /* the data stored before head shows it */
         r->head = (uint16_t)((r->head + 1) & (r->size - 1));
     }
 }

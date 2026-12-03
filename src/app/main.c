@@ -86,12 +86,17 @@ static void web_changed(void) {
     apply();
 }
 
-/* The LEDs: WiFi blinks while joining and is lit once up; LINK while a Modbus TCP client is
- * connected; ALARM after 3 timeouts in a row. */
+/* The LEDs: WiFi is lit once up, off with no network set, and blinks (2 Hz) while the module
+ * starts, joins or restarts; LINK while a Modbus TCP client is connected; ALARM after 3
+ * timeouts in a row. */
 static void leds(uint32_t now) {
     net_status_t ns;
     net_status(&net, &ns);
-    board_led(LED_WIFI, ns.state == NET_UP || (ns.state == NET_JOINING && !ns.no_ssid && (now / 250) % 2));
+    bool wifi;
+    if (ns.state == NET_UP) wifi = true;
+    else if (ns.state == NET_OFF || (ns.state == NET_JOINING && ns.no_ssid)) wifi = false;
+    else wifi = (now / 250) % 2;       /* POWERING to SERVERS (JOINING with a network), RESTART */
+    board_led(LED_WIFI, wifi);
     mb_stats_t g;
     uint8_t ncl;
     gateway_stats(&g, &ncl);

@@ -22,6 +22,7 @@ static int post_password(void *c, const http_req_t *r, char *o, size_t n) { (voi
 static int big_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; (void)n; memset(o, 'a', 1500); o[1500] = 0; return 200; }
 
 static int odd_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; snprintf(o, n, "{}"); return 418; }
+static int failed_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; snprintf(o, n, "{\"ok\":false,\"error\":\"Saving failed.\"}"); return 500; }
 static int full_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; memset(o, 'a', n - 1); o[n - 1] = 0; return 200; }
 static const uint8_t PAGE[5] = {0x1f, 0x8b, 8, 0, 9};
 static const http_app_t APP = { status_json, settings_json, post_settings, post_password, PAGE, sizeof PAGE, 0 };
@@ -168,6 +169,9 @@ int main(void)
     http_req_t q; parse(&q, "POST /api/settings HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
     http_respond(&app3, &q, out, sizeof out, &body, &bl);
     expect_prefix("HTTP/1.1 500 Internal Server Error\r\n");
+    app3.post_settings = failed_post;                   /* the app's own 500 keeps its message */
+    http_respond(&app3, &q, out, sizeof out, &body, &bl);
+    expect_prefix("HTTP/1.1 500 Internal Server Error\r\n"); has("Saving failed."); assert(!strstr(out, "internal error"));
     app3.post_settings = full_post;
     http_respond(&app3, &q, out, sizeof out, &body, &bl);
     expect_prefix("HTTP/1.1 500 Internal Server Error\r\n"); assert(!strstr(out, "aaaa"));
