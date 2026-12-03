@@ -118,6 +118,40 @@ The manual is copyrighted "all rights reserved": keep it out of any public repo.
   - LEDs down the right edge.
 - STM32F205 LQFP64 power pins: VDD 19, 32, 48, 64; VSS 18, 63; VCAP 31, 47; VBAT 1.
 
+## Pin map (bring-up firmware, 2026-12-02)
+
+Pull test with the board on USB only, the WiFi module off and nothing on the ports:
+- **held high:** PA6 PA7 PA9 PA10 PA15 PB3 PB4 PB5 PB6 PB8 PB9 PB10 PB11 PB12 PC4 PC6 PC7 PC8 PC10
+  PC11 PC12
+- **held low:** PA2 PA3 PB0 PB2 PB13 PB14 PB15 PC0 PC5 PD2
+- **open:** PA0 PA1 PA4 PA5 PA8 PB1 PB7 PC1 PC2 PC3 PC9 PC13
+
+| Pin | Function | How sure |
+|---|---|---|
+| PA11/PA12 | USB device port (type B), OTG FS | certain (ROM DFU and our CDC run on it) |
+| PH0/PH1 | 8 MHz crystal (HLC 8.000) | certain (HSE starts; USB works) |
+| **PB0** | **WiFi module power or enable, active high** (held low by a pull-down) | certain: AT answers only while PB0=1 |
+| **PA2/PA3** | **USART2 TX/RX to the EMC3290**, 115200 8N1, echo on | certain: `AT` → `OK` |
+| **PC0** | **relay**, active high (held low) | certain: clicks on and off with PC0, confirmed by the user |
+| **PA15** | **POWER/ALARM LED**, active low (colour still to note) | certain: the sweep plus a named re-run |
+| **PB3** | **WIFI LED**, active low | certain: the sweep plus a named re-run |
+| **PB4** | **LINK LED**, active low | certain: the sweep plus a named re-run |
+| **PB5** | **RS232 LED**, active low | certain: the sweep plus a named re-run |
+| **PC8** | **green LED in a corner of the board** (not on the panel list), active low | certain: the sweep plus a named re-run |
+| ? | RS485 and USB LEDs | not found among the held-high pins driven low, nor PC5 and the open pins driven high. Next: PA13/PA14 (SWD, maybe taken over by stock), PC14/PC15, PD2 |
+| PB12-PB15 | USB host port (type A) on OTG HS with its FS PHY: ID, VBUS, DM, DP | guess from the pull pattern (ID high, VBUS/DM/DP low) |
+| PA9/PA10 | OTG FS VBUS sense / ID | guess (held high with USB plugged in) |
+| PB2 | BOOT1 (pulled down) | likely |
+| PB10/PB11, PC10/PC11, PC6/PC7, PC12/PD2 | the other UARTs: RS232, RS485, LINK | guess from the idle-high pairs; which is which not known |
+| PB8/PB9 | maybe I2C (both pulled up) | guess |
+
+The WiFi module as found, from queries only:
+- `+FWVER:at_basic_A247`; `+UART:115200,8,1,NONE,NONE`; `+WDHCP:ON`;
+- `+WJAPS:CONNECTING` (a stored network); `+WEVENT=ON`; `+CIPEVENT=ON`; `+CIPRECVCFG:1` (push);
+- socket 0 is `tcp_client` to `www.monitoryun.com:91` (SmartGen's cloud) with `+CIPAUTOCONN:1`;
+- `+MQTTAUTOSTART:0`; `+BLE:OFF`; `+UARTFOMAT:1024,100`.
+Our firmware must stop socket 0 and turn off its auto-connect.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
