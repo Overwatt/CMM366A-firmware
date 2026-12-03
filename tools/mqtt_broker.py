@@ -7,6 +7,7 @@ brokers do; one line per packet). Never prints a password.
 usage: tools/mqtt_broker.py [--port N] [--user NAME --password-file FILE] [--refuse-login]
                             [--drop-after S] [--no-pingresp] [--birth-after S] [--secs S]
                             [--report FILE]
+                            [--retain TOPIC=PAYLOAD] [--publish-after S TOPIC=PAYLOAD ...]
        tools/mqtt_broker.py --selftest
 
   --port N             listen on N (default 18830), all interfaces
@@ -21,6 +22,12 @@ usage: tools/mqtt_broker.py [--port N] [--user NAME --password-file FILE] [--ref
   --secs S             stop after S seconds (default: run until Ctrl-C)
   --report FILE        at the end, check the retained messages as Home Assistant would and
                        write the findings (also printed)
+  --retain TOPIC=PAYLOAD   store PAYLOAD as TOPIC's retained message at the start (a stale
+                       command left on the broker, say): a client subscribing gets it with
+                       RETAIN set
+  --publish-after S TOPIC=PAYLOAD
+                       S seconds after a client subscribes to TOPIC, send it PAYLOAD there, not
+                       retained (another client's command); may be given more than once
 
 Python standard library only.
 """
@@ -200,10 +207,18 @@ class Conn:
         for f in new:
             if f.endswith("/status") and self.o["birth"] is not None:
                 threading.Timer(self.o["birth"], self.birth, (f,)).start()
+        for f in new:
+            for s, t, p in self.o.get("pubs", ()):
+                if f == t:
+                    threading.Timer(s, self.later, (t, p)).start()
 
     def birth(self, topic):
         log(f"BIRTH: online on {topic} (Home Assistant restarting)")
         self.send(publish_packet(topic, b"online", False))
+
+    def later(self, topic, payload):
+        log(f"PUBLISH-AFTER: {short(payload)} on {topic} (another client's command)")
+        self.send(publish_packet(topic, payload, False))
 
     def run(self):
         try:
@@ -300,6 +315,7 @@ def serve(opts, ready=None):
 
 
 CONFIG = re.compile(r"^(.+)/(sensor|binary_sensor)/(cmm366a_[0-9a-f]{6})/([a-z0-9_]+)/config$")
+SWITCH = re.compile(r"^(.+)/switch/(cmm366a_[0-9a-f]{6})/relay/config$")
 
 
 def report():
@@ -342,6 +358,9 @@ def report():
                 bad.append("no retained " + k)
         out.append(f"status: {ret.get(base + '/status', b'none').decode(errors='replace')}")
         out.append(f"controller: {ret.get(base + '/controller', b'none').decode(errors='replace')}")
+        sw = any((mm := SWITCH.match(t)) and mm.group(2) == n for t in ret)
+        out.append(f"relay: {ret.get(base + '/relay', b'none').decode(errors='replace')}, "
+                   f"switch config: {'yes' if sw else 'none'}")
     if len(configs) != 111:
         bad.append("not 111 configs")
     out.append(f"published: {COUNTS['config']} configs, {COUNTS['state']} states; connects {COUNTS['connects']}, "
@@ -447,6 +466,20 @@ def main():
     opts = {"port": opt("--port", int, 18830), "user": user, "password": password, "refuse": "--refuse-login" in a,
             "drop": opt("--drop-after", float), "no_ping": "--no-pingresp" in a, "birth": opt("--birth-after", float),
             "secs": opt("--secs", float, 0)}
+    pubs = []
+    for i, x in enumerate(a):
+        if x == "--publish-after":
+            if i + 2 >= len(a) or "=" not in a[i + 2]:
+                sys.exit("--publish-after needs S TOPIC=PAYLOAD")
+            t, p = a[i + 2].split("=", 1)
+            pubs.append((float(a[i + 1]), t, p.encode()))
+    opts["pubs"] = pubs
+    ret = opt("--retain")
+    if ret is not None:
+        if "=" not in ret:
+            sys.exit("--retain needs TOPIC=PAYLOAD")
+        t, p = ret.split("=", 1)
+        RETAINED[t] = p.encode()
     serve(opts)
     r = report()
     print(r)

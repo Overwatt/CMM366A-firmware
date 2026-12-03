@@ -2,9 +2,10 @@
  * the Mac, over a real TCP socket, against tools/mqtt_broker.py; a fake controller answers poll's
  * two reads (and the run fails if poll ever asks for anything else). Not in host.sh: it needs the
  * broker running. Task 11 shows how to run it:
- *   e2e_mqtt PORT SECS [USER PASSWORD]
+ *   e2e_mqtt PORT SECS [USER PASSWORD] [relay]
  * It connects, runs SECS seconds (polling every 2 s), then turns MQTT off (the goodbye) and
- * waits for it to finish. Exit 0 if it ended cleanly. */
+ * waits for it to finish. Exit 0 if it ended cleanly.
+ * With relay: relay_control on (it subscribes to the command topic and prints each command). */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -17,6 +18,7 @@
 #include "ha.h"
 #include "mqtt.h"
 #include "poll.h"
+#include "relay.h"
 
 static int fd = -1;
 static bool opened;
@@ -89,7 +91,9 @@ static void fake_answer(uint32_t seq)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 && argc != 5) { fprintf(stderr, "usage: e2e_mqtt PORT SECS [USER PASSWORD]\n"); return 1; }
+    bool relay = argc > 3 && !strcmp(argv[argc - 1], "relay");
+    if (relay) argc--;
+    if (argc != 3 && argc != 5) { fprintf(stderr, "usage: e2e_mqtt PORT SECS [USER PASSWORD] [relay]\n"); return 1; }
     uint16_t port = (uint16_t)atoi(argv[1]);
     uint32_t secs = (uint32_t)atoi(argv[2]);
     const char *user = argc == 5 ? argv[3] : "", *pass = argc == 5 ? argv[4] : "";
@@ -98,11 +102,13 @@ int main(int argc, char **argv)
     ha_node_id(uid, node);
     ha_init(&h, node, "homeassistant");
     ha_topic(&h, "status", will, sizeof will);
+    char cmd[MQTT_TOPIC_MAX] = "";
+    if (relay) { relay_control(&rl, true); ha_topic(&h, "relay/set", cmd, sizeof cmd); }
     static const mqtt_io_t io = {io_open, io_send, io_close, NULL};
     mqtt_init(&m, &io);
     poll_init(&p, fake_send, NULL);
     poll_configure(&p, true, 1, 2);
-    mqtt_configure(&m, "127.0.0.1", port, user, pass, node, will, "homeassistant/status", "", ms());
+    mqtt_configure(&m, "127.0.0.1", port, user, pass, node, will, "homeassistant/status", cmd, ms());
     printf("node %s\n", node);
     uint32_t t0 = ms(), seq = 0;
     bool leaving = false;
@@ -123,6 +129,15 @@ int main(int argc, char **argv)
         }
         fake_answer(seq++);
         poll_tick(&p, now);
+        uint8_t c[MQTT_CMD_MAX];
+        size_t cn;
+        bool cr;
+        if (mqtt_take_command(&m, c, &cn, &cr)) {
+            int r = relay_command(&rl, c, cn, cr);
+            printf("%6.1f s: relay command %.*s%s: %s; relay %s\n", (now - t0) / 1000.0, (int)cn, (const char *)c,
+                   cr ? " (retained)" : "", relay_result_text(r), rl.on ? "on" : "off");
+            fflush(stdout);
+        }
         ha_tick(&h, &m, &p, &rl, now);
         mqtt_poll(&m, now, true);
         if (m.state != last_state) {
@@ -140,7 +155,7 @@ int main(int argc, char **argv)
         if (leaving && m.state == MQTT_OFF) break;
         usleep(1000);
     }
-    printf("published %lu, connects %lu, good polls %lu\n", (unsigned long)m.published, (unsigned long)m.connects,
-           (unsigned long)p.seq);
+    printf("published %lu, connects %lu, good polls %lu, relay switches %lu\n", (unsigned long)m.published,
+           (unsigned long)m.connects, (unsigned long)p.seq, (unsigned long)rl.switches);
     return 0;
 }
