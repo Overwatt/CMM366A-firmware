@@ -80,7 +80,7 @@ int main(void)
     assert(http_form_get(&r, "x", v, sizeof v) && !strcmp(v, "A"));
 
     /* %00 would end the string early: refused */
-    assert(parse(&r, "POST /api/settings HTTP/1.1\r\nContent-Length: 5\r\n\r\nx=a%00") == HTTP_READY);
+    assert(parse(&r, "POST /api/settings HTTP/1.1\r\nContent-Length: 6\r\n\r\nx=a%00") == HTTP_READY);
     assert(!http_form_get(&r, "x", v, sizeof v));
 
     /* a GET with a Content-Length has its body honoured */
