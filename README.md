@@ -19,14 +19,22 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
   nobody may write. Others get exception 01, and the request never reaches RS485.
 - **The firmware sends no Modbus requests of its own.** It only passes on what clients ask.
 - The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
-- The WiFi password and the web password are never shown, by the console or the page. A debug
-  build's `modlog` never holds them either: it hides them as it records the module's bytes.
+- The WiFi password and the web password are never shown, by the console or the page.
+- A debug build (`-DFW_DEBUG=ON`) adds `modlog`, which hides passwords and client data as it
+  records the module's bytes. That relies on following the module's byte stream: if the stream
+  is damaged (a lost byte), client data, page passwords included, can be recorded as text. Use a
+  debug build on the bench only, never with passwords you care about. Its parser also keeps the
+  first 40 bytes of the module's echo of the join command (the network name and the start of
+  the WiFi password) in RAM; they are never printed.
 - The firmware wipes its copies of secrets once used: the typed line, the console's print
   buffer, the parsed page requests, the settings copies. Some buffers keep the last traffic
-  until newer traffic overwrites it: TinyUSB's USB serial buffers, which can't be wiped (1 KB
-  in, 4 KB out; they hold what was last typed and printed, the password `webpass new` shows
-  once included), and the module's receive path (the 2 KB serial ring and the AT parser's
-  buffer, which hold the page's last requests).
+  until newer traffic overwrites it:
+  - TinyUSB's USB serial buffers, which can't be wiped (1 KB in, 4 KB out): what was last typed
+    and printed, the password `webpass new` shows once included;
+  - the module's send path (the 2 KB serial ring): the last commands, among them the join
+    command `AT+WJAP=` with the WiFi password, until about 2 KB more has gone to the module;
+  - the module's receive path (the 2 KB serial ring and the AT parser's buffer): the module's
+    echo of that join command, and the page's last requests.
 - A generator can start. Point write tests at a test device, never at a live controller.
 
 ## Build
