@@ -1351,6 +1351,21 @@ static void t_broker_fair(void)
     EXPECT(cmds(0), "AT+CIPSEND=3,1024|P1024|AT+CIPSEND=1,40002,11|P11|AT+CIPSEND=3,1024|P1024|AT+CIPSEND=3,452|P452");
 }
 
+/* Modbus replies never wait behind the broker's commands (spec) */
+static void t_broker_cmd_order(void)
+{
+    up();
+    mb_client(40002);
+    clear();
+    static const uint8_t reply[] = {0, 1, 0, 0, 0, 5, 1, 3, 2, 0, 7};
+    CHECK(net_broker_open(&net, "broker.example", 1883));
+    CHECK(net_send(&net, 40002, reply, sizeof reply));        /* queued while the broker is WANTED */
+    run(2500);
+    const char *c = cmds(0);
+    const char *s = strstr(c, "AT+CIPSEND=1,40002,11"), *a = strstr(c, "AT+CIPAUTOCONN=3,0"), *b = strstr(c, "AT+CIPSTART=3");
+    CHECK(s && a && b && s < a && a < b);
+}
+
 static void t_broker_data(void)
 {
     b_open();
@@ -1487,6 +1502,7 @@ int main(void)
     t_broker_send();
     t_broker_room();
     t_broker_fair();
+    t_broker_cmd_order();
     t_broker_data();
     t_broker_close();
     t_broker_fail();

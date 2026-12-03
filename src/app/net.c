@@ -159,6 +159,13 @@ static bool queued(const net_t *n, uint16_t rport)
     return false;
 }
 
+static bool client_queued(const net_t *n)
+{
+    for (size_t at = 0; at < n->qn; at += REC + get16(n->q + at + 2))
+        if (get16(n->q + at) != BROKER_RPORT) return true;
+    return false;
+}
+
 static void queue_drop(net_t *n, uint16_t rport)
 {
     size_t at = 0;
@@ -533,7 +540,7 @@ static void up_next(net_t *n)
         command(n, C_RSSI, "AT+WJAP?");
     } else if (n->now - n->t_rx >= IDLE_MS) {
         command(n, C_KEEPALIVE, "AT");
-    } else if (broker_next(n)) {
+    } else if (!client_queued(n) && broker_next(n)) {   /* Modbus replies never wait behind MQTT (spec) */
     } else if (n->qn && uart_room(n, piece_len(n))) {
         piece_take(n);
         send_piece(n);

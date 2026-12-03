@@ -126,6 +126,31 @@ int main(void)
     for (size_t i = 0; i < strlen(ECHO); i++) modlog_rx(&m, (const uint8_t *)ECHO + i, 1);
     clean();
     assert(!strcmp(text, "\r\nRX AT+WJAP=<hidden>\\r\\nOK\\r\\n"));
+    /* the broker's echoed CIPSTART=3: host and port hidden, whole, split everywhere, byte by byte */
+    {
+        static const char E3[] = "AT+CIPSTART=3,tcp_client,192.0.2.50,18830\r\r\nOK\r\n";
+        modlog_init(&m);
+        rx(E3);
+        clean();
+        assert(strstr(text, "AT+CIPSTART=3,<hidden>") && !strstr(text, "192.0.2") && !strstr(text, "18830") && !strstr(text, "tcp_client"));
+        assert(strstr(text, "OK"));
+        char whole[MODLOG_SIZE + 1];
+        snprintf(whole, sizeof whole, "%s", text);
+        for (size_t cut = 0; cut <= strlen(E3); cut++) {
+            modlog_init(&m);
+            rx_split(E3, strlen(E3), &cut, 1);
+            clean();
+            assert(!strcmp(text, whole));
+        }
+        modlog_init(&m);
+        for (size_t i = 0; i < strlen(E3); i++) modlog_rx(&m, (const uint8_t *)E3 + i, 1);
+        clean();
+        assert(!strcmp(text, whole));
+        modlog_init(&m);
+        rx("AT+CIPSTART=2,tcp_client,x\r\n");               /* another id isn't the broker's */
+        clean();
+        assert(strstr(text, "tcp_client"));
+    }
     /* the marker anywhere in a line, and a near miss that isn't one */
     modlog_init(&m);
     rx("+ECHO:WWJAP=TestNet,s3cretPW\r\nWJAP TestNet\r\n");

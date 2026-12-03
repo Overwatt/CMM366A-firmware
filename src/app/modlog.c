@@ -54,11 +54,20 @@ static bool command(const uint8_t *d, size_t n)
     return true;
 }
 
+/* Does s (n bytes) end with "CIPSTART=<NET_BROKER_ID>,", the broker's connect command? Its
+ * host and port are never logged (TX or the module's echo of it). */
+static bool broker_start(const char *s, size_t n)
+{
+    static const char P[] = "CIPSTART=";
+    size_t pl = sizeof P - 1;
+    return n >= pl + 2 && !memcmp(s + n - pl - 2, P, pl) && s[n - 2] == '0' + NET_BROKER_ID && s[n - 1] == ',';
+}
+
 void modlog_tx(modlog_t *m, const uint8_t *d, size_t n)
 {
     if (!n) return;
     if (n >= 8 && !memcmp(d, "AT+WJAP=", 8)) put_str(m, DIR_TX, "AT+WJAP=<hidden>\\r");
-    else if (n >= 14 && !memcmp(d, "AT+CIPSTART=3,", 14)) put_str(m, DIR_TX, "AT+CIPSTART=3,<hidden>\\r");   /* the broker */
+    else if (n >= 14 && !memcmp(d, "AT+", 3) && broker_start((const char *)d + 3, 11)) put_str(m, DIR_TX, "AT+CIPSTART=3,<hidden>\\r");   /* the broker */
     else if (command(d, n)) for (size_t i = 0; i < n; i++) put_byte(m, DIR_TX, d[i]);
     else put_count(m, DIR_TX, (uint32_t)n);
 }
@@ -120,6 +129,12 @@ static void rx_byte(modlog_t *m, uint8_t c)
         return;
     }
     if (m->hide) return;
+    if (c == ',' && m->ln <= MODLOG_HDR && broker_start(m->hdr, m->ln)) {   /* the echoed broker connect */
+        put_str(m, DIR_RX, "<hidden>");
+        m->hide = true;
+        m->wj = 0;
+        return;
+    }
     if (c == (uint8_t)MARK[m->wj]) m->wj++;
     else m->wj = c == (uint8_t)MARK[0] ? 1 : 0;   /* "WJAP=" doesn't overlap itself */
     if (m->wj == MARK_LEN) {
