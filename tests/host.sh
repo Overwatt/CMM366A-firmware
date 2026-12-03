@@ -21,4 +21,5 @@ t auth   -Isrc/lib -Isrc/app tests/test_auth.c src/app/auth.c src/lib/sha256.c
 t http   -Isrc/lib -Isrc/app tests/test_http.c src/app/http.c
 t modlog -Isrc/lib -Isrc/app tests/test_modlog.c src/app/modlog.c src/app/at.c src/lib/ip4.c
 t blink  -Isrc/app tests/test_blink.c src/app/blink.c
+t hsc941 -Isrc/lib -Isrc/app tests/test_hsc941.c src/app/hsc941.c
 exit $fail
