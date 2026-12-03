@@ -36,7 +36,7 @@ are in `NOTES.md` (sections "Pin map" and "The WiFi module on the hardware").
 - **Secrets:**
   - Never print, log or commit the WiFi password or the web password. The console never echoes them.
   - `secrets/` and `dumps/` stay gitignored.
-  - No LAN addresses, host names, MACs, serials, UIDs or `~` paths in the repo. Run
+  - No LAN addresses, host names, MACs, serials, UIDs or home-directory paths in the repo. Run
     `tools/privacy_grep.sh` before each commit (Task 1 creates it).
 - **Code style:** C11, `-Wall -Wextra`, no warnings. 4-space indent. One unit per `.c`/`.h`, with
   a header comment saying what it is for. No dynamic allocation.
@@ -79,7 +79,7 @@ tools/privacy_grep.sh   repo hygiene check
 - Create: `tools/privacy_grep.sh`
 
 **Interfaces:**
-- Produces: exactly Stopbit's APIs (see `~/[private]/src/app/modbus.h`, `acl.h`,
+- Produces: exactly Stopbit's APIs (see Stopbit's `src/app/modbus.h`, `acl.h`,
   `src/common/sha256.h`), plus:
   ```c
   /* ip4.h — dotted IPv4 text <-> uint32_t in network byte order (as acl.c expects). */
@@ -87,12 +87,12 @@ tools/privacy_grep.sh   repo hygiene check
   void ip4_fmt(uint32_t ip, char out[16]);
   ```
 
-- [ ] **Step 1:** Copy Stopbit's files from `~/[private]`: `src/app/modbus.[ch]`,
+- [ ] **Step 1:** Copy these files from Stopbit's source: `src/app/modbus.[ch]`,
   `src/app/acl.[ch]`, `src/common/sha256.[ch]`, `tests/test_modbus.c`, `tests/test_acl.c`.
   - Add to the top of each copied file: `/* From Overwatt/stopbit (Apache-2.0). */`
   - In `acl.c`, replace `#include "cfg.h"` with `#include "ip4.h"`.
   - Copy `ip4_parse` and `ip4_fmt` from Stopbit's `src/app/cfg.c` into `src/lib/ip4.c`
-    (find them with `grep -n 'ip4_' ~/[private]/src/app/cfg.c`).
+    (find them with `grep -n 'ip4_'` in Stopbit's `src/app/cfg.c`).
   - If `test_acl.c` uses other `cfg` functions, drop those test cases. Keep every
     `acl_parse`/`acl_role`/`acl_text`/`acl_valid` case.
 - [ ] **Step 2:** Write `tests/test_sha256.c`:
@@ -116,8 +116,8 @@ tools/privacy_grep.sh   repo hygiene check
 - [ ] **Step 5:** Write `tools/privacy_grep.sh`.
   - It greps the files staged for commit for:
     - LAN addresses (`10\.[0-9]+\.[0-9]+\.[0-9]+`, `192\.168\.`, `172\.(1[6-9]|2[0-9]|3[01])\.`);
-    - `/Users/`;
-    - `[private]`, `[private]`;
+    - absolute home-directory paths;
+    - the private names listed in `secrets/private-names` (host names);
     - 12-hex-digit MACs;
     - the strings in `secrets/wifi` (values only, read at run time, never printed).
   - Documentation addresses `192.0.2.x`, `198.51.100.x` and `203.0.113.x` are allowed.
@@ -275,7 +275,7 @@ Events:
   - Write a 20-line Python one-off (not committed) that evaluates each repr with
     `ast.literal_eval` and concatenates the bytes.
   - Replace every LAN IP with `192.0.2.<same last octet>`, and every `<ssid>`, `<key>` or
-    `<mac>` with fixed fake text (`TESTNET`, `TESTKEY`, `000000000000`).
+    `<mac>` with fixed fake text (`TESTNET`, `TESTKEY`, a MAC of all zeros).
   - Write the result as hex, 32 bytes a line.
   - Commit only the sanitised file. Run `tools/privacy_grep.sh` before committing.
 - [ ] **Step 2: Write failing tests** in `tests/test_at.c`:
@@ -659,7 +659,7 @@ bool gateway_alarm(void);                                  /* the last 3 request
 - [ ] **Step 1:** `tools/embed_web.py in.html out.h` gzips at level 9 with `mtime=0`, so the
   output is reproducible. It writes `static const uint8_t web_page[] = {...}; #define WEB_PAGE_LEN n`.
 - [ ] **Step 2:** `web/index.html`, following **Stopbit's DESIGN.md**
-  (`~/[private]/DESIGN.md`, section "Design System: Stopbit"): its colours, type, spacing
+  (Stopbit's `DESIGN.md`, section "Design System: Stopbit"): its colours, type, spacing
   and component rules, in one file with inline CSS and JS, no external assets, under 24 KB
   before gzip.
   - **Status card:** firmware, uptime, WiFi (state, signal), IP, gateway counts (requests,
