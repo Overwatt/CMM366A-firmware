@@ -159,20 +159,24 @@ Our firmware must stop socket 0 and turn off its auto-connect.
 
 ## The I2C EEPROM (stock settings), read 2026-12-02
 
-- A 4 KB chip (24C32 type, 2-byte addresses) at 0x50 on PB8 (SCL) / PB9 (SDA). The size comes from
-  the read wrapping every 4096 bytes. Two full reads matched. The backup is in the gitignored
-  dumps/eeprom-*/ (mode 0600): it holds private data, so it never goes in the repo.
-- Stock's layout, as far as it's clear (offsets only; no values here):
-  - 0xC00: header `55 AA FF 55 AA`, then small 16-bit settings (several `0A 00 4B 00` groups).
-  - 0xC37 and 0xC57: two 11-character strings: the WiFi network name, and very likely its key, in plain text.
-  - 0xCF9: the cloud host (`www.monitoryun.com`); 0xD45 holds 0x5B = 91, the cloud port
-    (matches the module's socket 0).
-  - 0xD21: a 14-character id; 0xD35: a 6-character string that looks like a default password.
-  - 0x267: a 10-digit number stored as UTF-16 (looks like an SMS alarm phone number).
-  - 0xD99: 12 bytes, perhaps an id derived from the chip.
-  - 0x429: small numbers (1000, 6000: timeouts?).
-- Our firmware can keep its own settings here (in a separate region from stock's, or overwriting it
-  once the user agrees).
+- A 4 KB chip (24C32 type, 2-byte addresses, 32-byte pages) at 0x50 on PB8 (SCL) / PB9 (SDA).
+  The size comes from the read wrapping every 4096 bytes.
+- **The first backup (dumps/eeprom-20261202-*/, made by the bring-up `eedump`) is rotated by 0xBFF.**
+  That command set only one address byte, so its start was arbitrary. The firmware's proper
+  2-byte-address read gives absolute addresses: `absolute[a] == first_backup[(a + 0xBFF) % 4096]`,
+  checked over all 4096 bytes. The absolute image is dumps/eeprom-*-abs/eeprom.bin. Both are
+  outside the repo (mode 0600): they hold private data.
+- Stock's layout at **absolute** addresses (offsets only; no values here):
+  - 0x001: header `55 AA FF 55 AA`, then small 16-bit settings.
+  - 0x038 and 0x058: two 11-character strings: the WiFi network name and its key, in plain text.
+    They are the user's own network.
+  - 0x0FA: the cloud host (`www.monitoryun.com`); 0x146 holds 0x5B = 91, the cloud port.
+  - 0x122: a 14-character id; 0x136: a 6-character string that looks like a default password.
+  - 0x668: a 10-digit number stored as UTF-16 (looks like an SMS alarm phone number).
+  - 0x19A: 12 bytes, perhaps an id derived from the chip.
+  - 0x82A: small numbers (1000, 6000: timeouts?).
+- Our firmware replaces all of this with its own two settings slots (0x000 and 0x400). The plan
+  had it erase the chip the first time stock's header is seen at 0x001.
 
 ## The WiFi module on the hardware (A247), tested 2026-12-02
 
