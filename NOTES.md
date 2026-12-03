@@ -261,6 +261,54 @@ Seen later that night with our own firmware driving the module (`net`):
   the board; it needs wires to the module's own pins (not yet identified) and a Realtek or
   MXCHIP flasher with the `.all.bin`.
 
+## The broker socket (id 3), tested 2026-12-03
+
+Tested through the bring-up console's bridge (`tools/modat.py`) with a fake broker on the Mac
+(written as 192.0.2.50 here), each case from a fresh module power-up and join. The transcripts
+are `tests/data/broker_open.txt`, `broker_peer_close.txt`, `broker_refused.txt` and
+`broker_noname.txt` (read by `tests/test_at.c`). Everything matches the forms project 2's plan
+(Task 8) assumed, except the two points marked **Differs**.
+
+- **`AT+CIPAUTOCONN=3,0`** answers OK at once. Like `CIPSTART` and `CIPSTOP`, it can stall the
+  module: on the first try the next command's echo stopped at 16 characters and no answer came
+  within 5 s. (WiFi was still settling then: `STATION_UP`, `STATION_DOWN`, then `UP` again
+  about 9 s after `AT+WJAP`.)
+- **`AT+CIPSTART=3,tcp_client,<host>,<port>` answers `OK` within 60 to 90 ms in every case:**
+  connected, refused, a name that doesn't resolve, an unreachable address. The outcome comes
+  later as an event:
+  - connected: `\r\n+CIPEVENT:3,SERVER,CONNECTED\r\n`, 80 to 160 ms after the OK;
+  - refused: `\r\n+CIPEVENT:3,SERVER,CLOSED\r\n`, about 80 ms after the OK;
+  - **Differs:** a name that doesn't resolve looks exactly like a refused connection: the same
+    `CLOSED`, about 160 ms after the OK, with no line of its own. So the firmware can't tell
+    "name not found" from "could not connect" (ruling 7, Task 8's case B);
+  - **Differs:** an unreachable address (192.0.2.1) gives `CLOSED` only **36.5 s** after the OK
+    (the module's own connect timeout).
+- **`AT+CIPSTOP=3` doesn't cancel a connect in progress.** It answers OK, but a new
+  `AT+CIPSTART=3` 3 s later answered `ERROR`, and the first attempt's `CLOSED` still came 36.5 s
+  after its start. So the socket is busy until the module's own `CLOSED`: the firmware's open
+  timeout (`BROKER_OPEN_MS` in net.c) must be longer than 36.5 s, and the MQTT session's backstop
+  (`MQTT_OPEN_MS`) longer again. Otherwise each retry finds the socket busy.
+- **Data:** `\r\n+CIPEVENT:SOCKET,3,<len>,<len raw bytes>\r\n`: no remote port, unlike the
+  server sockets' `SOCKET,0,<rport>,<len>,`. For example the fake CONNACK:
+  `+CIPEVENT:SOCKET,3,4,` then `20 02 00 00`.
+- **Sending:** `AT+CIPSEND=3,<len>\r` → `>`, then the bytes → `\r\nOK\r\n` (65 to 90 ms for 16
+  to 1024 bytes). **At most 1024 bytes per send**, as for the servers: with 1460 or 2048 the
+  module shows `>`, then answers `ERROR` after 2 s; none of the bytes reach the peer, and the
+  socket stays connected. `NET_PIECE` stays 1024.
+- **`AT+CIPSTATUS=3`:** `+CIPSTATUS:tcp_client,connected\r\n<ip>,<local port>,<port>` while
+  connected; `+CIPSTATUS:tcp_client,close\r\n<host>,0,<port>` after a close or a failure.
+- **The peer closes:** `+CIPEVENT:3,SERVER,DISCONNECTED` and `+CIPEVENT:3,SERVER,CLOSED`
+  together. The module doesn't reconnect by itself (nothing within 35 s): `CIPAUTOCONN=3,0`
+  holds.
+- **`AT+CIPSTOP=3`** on a connected socket answers OK, and `+CIPEVENT:3,SERVER,CLOSED` follows
+  0.6 to 1 s later. On a closed socket it answers OK too.
+- **After a close or a failed connect, id 3 is free at once:** the next `AT+CIPSTART=3` works
+  without an `AT+CIPSTOP=3` first.
+- **`BROKER_START_MS`** (the wait for `CIPSTART`'s own answer) stays at its floor, 20000: the
+  slowest answer seen was 90 ms.
+- In these bring-up runs `AT+CIPSTART=1,tcp_server,502` and `=2,…,80` answered `ERROR` every
+  time. That wasn't looked into: the gateway firmware's own start sequence is what counts there.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
