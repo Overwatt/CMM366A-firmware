@@ -394,6 +394,40 @@ The release build of branch `rs232-line` (48e60f0), flashed over the release bui
 - Not tested: a real Modbus device on RS232 (none on hand), a start with `line rs232` saved, and
   a speed change while on RS232.
 
+## The relay as a switch, tested 2026-12-03
+
+The release build of branch `relay-switch` (69f42f4), flashed over the RS232 option's release
+build (48e60f0). Nothing wired to terminals 5 to 7: the user listened for the click. The user's
+broker is Mosquitto (it sets RETAIN on stored messages it delivers on subscribe, which the
+retained-command rule relies on). The real HSC941 was unpowered for the whole run (it had been
+powered from USB), so every poll timed out: the relay paths were tested without the controller,
+as the spec intends.
+
+- **The version 3 settings came through.** The first start read save 6: `line rs485`, the line
+  settings, `relay_control off`, and every other setting unchanged (the hash of `show`, its
+  `relay_control` line left out, matched the one taken before the flash).
+- **Control off: nothing changes.** No click at the flash or the start. `status` said
+  `relay: not in use (control off)`, discovery 111/111; `relay on` was refused ("relay control
+  is off: set relay_control on first (save keeps it)"); `/api/status` `relay` was control false,
+  on false; Home Assistant had no "CMM relay".
+- **Control on, saved on the page** (save 7): MQTT reconnected once (connects 2), discovery
+  112/112, the switch on the Generator device.
+- **Every path switches it, and the others follow.** The page (Switch on, Switch off), the
+  console (`relay off`, `relay on`: `status` and `/api/status` followed each) and Home
+  Assistant (on, then off; the page followed within its 5 s refresh). The user heard each click.
+  The gateway refused nothing throughout (the write list is empty).
+- **Off at every start.** With the relay on, `reset`: it dropped out (the user heard it) and
+  came back `relay: off (control on)`, save 7, discovery 112/112 in about 30 s. The user didn't
+  watch Home Assistant at that moment, so the state-before-discovery order (final review fix)
+  isn't confirmed by eye.
+- **Control off removes the switch.** The user saved Off on the page (save 8): "CMM relay" went
+  from Home Assistant. Saved On again (save 9): it came back.
+- **Left as:** save 9 in use, `relay_control on`, the relay off, discovery 112/112, every other
+  setting as before the flash.
+- Not tested: a load on the contacts, the retained-command rule on the user's broker (tested in
+  the e2e only), a broker that refuses the `relay/set` subscription, and the relay paths with
+  the controller online.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
