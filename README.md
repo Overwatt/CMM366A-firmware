@@ -46,8 +46,9 @@ Over USB, with the ROM bootloader (DFU); no programmer needed.
     tools/flash_dfu.sh build/cmm366a.bin
 
 It asks the running firmware to restart into the bootloader (the console's `dfu` command), then
-runs `dfu-util`. If the firmware doesn't answer, hold the button while plugging in USB: the
-button is also BOOT0.
+runs `dfu-util`, and fails if `dfu-util` does. If the firmware doesn't answer, start the
+bootloader by hand: hold the button (it is also BOOT0) and pulse NRST (pin 7) to ground. A USB
+replug alone doesn't do it: the supercap keeps the chip powered through it.
 
 **Back up first.** The first start of this firmware erases the stock settings in the EEPROM
 (stock's network, cloud and alarm settings). Save the stock flash and EEPROM before you flash.
@@ -94,11 +95,13 @@ board off the network. The page is plain HTTP: change the password from a networ
 All Python standard library only:
 
 - `tools/console.py`: run console commands; `--wifi-from FILE` enters WiFi settings from a file
-  without printing them.
+  without printing them, and `--webpass-from FILE` likewise sets the web password (`webpass`,
+  both prompts answered from the file; it prints `<webpass>` in its place).
 - `tools/flash_dfu.sh`: flash over USB.
-- `tools/mbtcp.py`: a Modbus TCP client (read, write, coil, many clients, garbage).
-- `tools/rs485.py`: through a USB-RS485 adapter: listen, send, read, or act as a test
-  controller (`serve`, `--writes`).
+- `tools/mbtcp.py`: a Modbus TCP client (read, write, coil, many clients, garbage); `read`
+  takes function codes 1 to 4 only.
+- `tools/rs485.py`: through a USB-RS485 adapter: listen, send, read (function codes 1 to 4
+  only), or act as a test controller (`serve`, `--writes`).
 - `tools/privacy_grep.sh`: run before every commit; it refuses LAN addresses, MACs, home paths,
   the WiFi credentials and private names (from `secrets/`).
 

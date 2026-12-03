@@ -225,6 +225,7 @@ function draw(){
  facts("fw-facts",[["Version",st.fw],["Up",dur(st.up)]]);
  $("nopw").hidden=!!st.pw;
  for(const f of document.querySelectorAll("form[data-post]")){
+  if(f.busy)continue;/* its POST is in flight: its button stays disabled */
   for(const e of f.elements)if(e.tagName!=="BUTTON")e.disabled=!st.pw;
   f.querySelector("button").disabled=!st.pw;
   const m=f.querySelector(".msg");if(!st.pw){m.textContent="Set a web password over USB first: webpass";m.className="msg"}else if(m.textContent.startsWith("Set a web"))m.textContent="";
@@ -245,17 +246,18 @@ async function poll(){
 }
 for(const f of document.querySelectorAll("form[data-post]"))f.addEventListener("submit",async ev=>{
  ev.preventDefault();
+ if(f.busy)return;
  const m=f.querySelector(".msg"),b=f.querySelector("button"),body=new URLSearchParams();
  for(const e of f.elements)if(e.name)body.append(e.name,e.name==="writers"?e.value.split(/[\s,]+/).filter(Boolean).join(", "):e.value);
  if(f.new&&f.new.value!==f.new2.value){m.textContent="The new passwords differ.";m.className="msg bad";return}
- b.disabled=true;m.textContent="Saving…";m.className="msg";
+ f.busy=true;b.disabled=true;m.textContent="Saving…";m.className="msg";
  try{
   const r=await fetch("api/"+f.dataset.post,{method:"POST",body}),j=await r.json().catch(()=>({}));
   if(r.ok){pwMem=f.dataset.post==="password"?f.new.value:f.password.value;m.textContent="Saved.";m.className="msg ok";
    if(f.dataset.post==="password")f.reset();else f.password.value="";cfg=await get("api/settings");fill();route()}
   else{m.textContent=j.error||("Not saved ("+r.status+").");m.className="msg bad";if(r.status===403||r.status===429){f.password.value="";pwMem=""}}
  }catch(e){m.textContent="No answer from the gateway. Not saved.";m.className="msg bad"}
- b.disabled=false;draw();
+ f.busy=false;b.disabled=false;draw();
 });
 addEventListener("hashchange",route);
 poll();setInterval(poll,5000);

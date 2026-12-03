@@ -5,6 +5,10 @@ usage: tools/console.py "cmd" ["cmd" ...]    run each command, print its reply
        tools/console.py "cmd|answer|answer"   answer the command's prompts in turn
        tools/console.py --wifi-from FILE      run `wifi` with ssid= and password= from FILE;
                                               neither is printed
+       tools/console.py --webpass-from FILE   run `webpass`, both answers from FILE (a password=
+                                              line, or the password alone on the first line);
+                                              it shows as <webpass>
+       (either may be followed by more commands)
        tools/console.py --port               print the serial device and exit
 Interactive use: screen $(tools/console.py --port)   (Ctrl-A K quits)
 
@@ -78,6 +82,15 @@ def run(fd, cmd, timeout, answers=()):
     return "\n".join(lines).rstrip(), ok
 
 
+def webpass_from(path):
+    """The web password from FILE: a password= line, or else the first line."""
+    lines = [l.rstrip("\r\n") for l in open(path)]
+    for l in lines:
+        if l.startswith("password="):
+            return l.split("=", 1)[1]
+    return lines[0] if lines else ""
+
+
 def main():
     port = find_port()
     if len(sys.argv) > 1 and sys.argv[1] == "--port":
@@ -89,10 +102,16 @@ def main():
         sys.exit("no CMM366A console on USB")
     hide = []
     cmds = sys.argv[1:]
-    if cmds[:1] == ["--wifi-from"]:
+    if cmds[:1] == ["--wifi-from"] and len(cmds) > 1:
         vals = dict(l.rstrip("\r\n").split("=", 1) for l in open(cmds[1]) if "=" in l)
         hide = [(vals["ssid"], "<ssid>"), (vals["password"], "<key>")]
         cmds = [("wifi", [vals["ssid"], vals["password"]])] + cmds[2:]
+    elif cmds[:1] == ["--webpass-from"] and len(cmds) > 1:
+        pw = webpass_from(cmds[1])
+        if not pw:
+            sys.exit("no password in " + cmds[1])
+        hide = [(pw, "<webpass>")]
+        cmds = [("webpass", [pw, pw])] + cmds[2:]
     fd = open_raw(port)
     try:
         read_until(fd, b"\x00", 0.2)            # drain

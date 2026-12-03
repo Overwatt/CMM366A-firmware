@@ -22,6 +22,15 @@ if ! dfu-util -l 2>/dev/null | grep -q '0483:df11'; then
   done
 fi
 
-# dfu-util erases the sectors it writes; :leave starts the new image at 0x08000000.
-dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D "$IMG" 2>&1 \
-  | grep -v -E '^(Copyright|This program|Please report|$)'
+# dfu-util erases the sectors it writes; :leave starts the new image at 0x08000000. Its output
+# goes to a file first, so its exit status is what this script returns (a pipe would return
+# grep's), then it is shown without the banner.
+out=$(mktemp) || exit 1
+trap 'rm -f "$out"' EXIT
+status=0
+dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D "$IMG" > "$out" 2>&1 || status=$?
+grep -v -E '^(Copyright|This program|Please report|$)' "$out" || true
+if [ "$status" -ne 0 ]; then
+  echo "dfu-util failed (exit status $status): the flash may not have been written" >&2
+  exit "$status"
+fi

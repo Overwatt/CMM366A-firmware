@@ -166,7 +166,12 @@ def main():
         text = (a[3] if len(a) > 3 else "PC485") + "\r\n"
         cmd_listen(float(a[1]) if len(a) > 1 else 10, int(a[2]) if len(a) > 2 else 9600, text.encode())
     elif a[0] == "read":
-        cmd_read(int(a[1], 0), int(a[2], 0), int(a[3], 0), int(a[4], 0), int(a[5]) if len(a) > 5 else 9600)
+        if len(a) < 5:
+            sys.exit(__doc__)
+        fc = int(a[2], 0)
+        if fc not in (1, 2, 3, 4):            # anything else may write (FC5 coil 0 ON is Start on an HSC941)
+            sys.exit("read takes function codes 1 to 4 only")
+        cmd_read(int(a[1], 0), fc, int(a[3], 0), int(a[4], 0), int(a[5]) if len(a) > 5 else 9600)
     elif a[0] == "serve":
         w = "--writes" in a
         a = [x for x in a if x != "--writes"]

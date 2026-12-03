@@ -82,6 +82,8 @@ def main():
         sys.exit(__doc__ if not a else "no host: give --host or set CMM_HOST")
     cmd, n = a[0], [int(x, 0) for x in a[1:]]
     if cmd == "read" and len(n) == 4:
+        if n[1] not in (1, 2, 3, 4):          # anything else may write (FC5 coil 0 ON is Start on an HSC941)
+            sys.exit("read takes function codes 1 to 4 only; write and coil are the writes")
         print(request(host, port, n[0], struct.pack(">BHH", n[1], n[2], n[3])))
     elif cmd == "write" and len(n) == 3:
         print(request(host, port, n[0], struct.pack(">BHH", 6, n[1], n[2])))
