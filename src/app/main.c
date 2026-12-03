@@ -32,8 +32,9 @@ static void cmd_status(int argc, char **argv) {
     uint32_t s = board_ms() / 1000;
     uint32_t flash = (uint32_t)&_sidata - FLASH_BASE + ((uint32_t)&_edata - (uint32_t)&_sdata);
     uint32_t ram = (uint32_t)&_ebss - SRAM_BASE;
-    console_printf("firmware %s, up %lud %02lu:%02lu:%02lu\r\n", FW_VERSION, (unsigned long)(s / 86400),
-                   (unsigned long)(s / 3600 % 24), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+    console_printf("firmware %s, up %lud %02lu:%02lu:%02lu, last restart: %s\r\n", FW_VERSION,
+                   (unsigned long)(s / 86400), (unsigned long)(s / 3600 % 24), (unsigned long)(s / 60 % 60),
+                   (unsigned long)(s % 60), board_reset_cause());
     console_printf("clock: %s, core %lu MHz\r\n", board_hse_ok() ? "8 MHz crystal" : "internal RC (crystal failed)",
                    (unsigned long)(SystemCoreClock / 1000000));
     console_printf("flash used %lu KB, RAM used %lu KB (static)\r\n", (unsigned long)(flash + 1023) / 1024,
@@ -42,8 +43,10 @@ static void cmd_status(int argc, char **argv) {
                    (unsigned long)rs485_errors());
     static const char *const from[] = {"loaded", "defaults (none saved)", "defaults (stock's settings erased)",
                                        "defaults (EEPROM read failed)"};
-    console_printf("settings: %s, save %lu%s\r\n", from[origin], (unsigned long)settings_seq(),
-                   dirty ? ", unsaved changes" : "");
+    if (settings_seq())
+        console_printf("settings: save %lu in use%s\r\n", (unsigned long)settings_seq(), dirty ? ", unsaved changes" : "");
+    else
+        console_printf("settings: %s%s\r\n", from[origin], dirty ? ", unsaved changes" : "");
 }
 
 static void show_line(void *ctx, const char *text) { (void)ctx; console_printf("  %s\r\n", text); }
@@ -147,7 +150,18 @@ static void cmd_reset(int argc, char **argv) {
     board_reset();
 }
 
+#ifdef TEST_HANG
+static void cmd_hang(int argc, char **argv) {     /* test builds only: the watchdog must reset us */
+    (void)argc; (void)argv;
+    console_printf("hanging; the watchdog should restart the board in about 2 s\r\n");
+    for (;;) {}
+}
+#endif
+
 static const console_cmd_t commands[] = {
+#ifdef TEST_HANG
+    {"hang",   "              TEST BUILD: stop feeding the watchdog", cmd_hang},
+#endif
     {"status", "              uptime, clock, memory, serial errors, settings", cmd_status},
     {"show",   "              the settings (never the passwords)", cmd_show},
     {"set",    "<name> <value> change a setting (see show for names)", cmd_set},
@@ -175,8 +189,10 @@ int main(void) {
     tusb_rhport_init_t dev_init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
     tusb_init(0, &dev_init);
     console_init(commands, sizeof commands / sizeof commands[0]);
+    board_watchdog_start();          /* ~2 s; everything above may take longer (a stock erase) */
 
     for (;;) {
+        board_watchdog_feed();
         tud_task();
         console_poll();
     }

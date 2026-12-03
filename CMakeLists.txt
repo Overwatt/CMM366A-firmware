@@ -101,6 +101,10 @@ add_executable(cmm366a.elf
 target_include_directories(cmm366a.elf PRIVATE
     src/hw src/app src/lib ${CMAKE_BINARY_DIR}/gen ${CMSIS_CORE_INC} ${CMSIS_DEV_INC} ${TUSB})
 target_compile_definitions(cmm366a.elf PRIVATE STM32F205xx CFG_TUSB_MCU=OPT_MCU_STM32F2)
+option(FW_TEST_HANG "Add the console command hang, to test the watchdog (test builds only)" OFF)
+if(FW_TEST_HANG)
+    target_compile_definitions(cmm366a.elf PRIVATE TEST_HANG)
+endif()
 target_compile_options(cmm366a.elf PRIVATE -Os -g -Wall -Wextra)
 target_link_options(cmm366a.elf PRIVATE
     -T${CMAKE_SOURCE_DIR}/linker/stm32f205re.ld
