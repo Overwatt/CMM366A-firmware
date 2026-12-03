@@ -95,6 +95,10 @@ void board_relay_enable(bool on) {
 void board_relay(bool on) {
     if (relay_enabled) pin_write(2, 0, on);
 }
+bool board_input(int n) {
+    if (n < 0 || n > 1) return false;
+    return !(GPIOA->IDR & (1u << (6 + n)));   /* low = closed */
+}
 
 static void gpio_init(void) {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN | RCC_AHB1ENR_GPIOBEN | RCC_AHB1ENR_GPIOCEN
@@ -106,6 +110,12 @@ static void gpio_init(void) {
     pin_out(1, 0, 0);      /* PB0: module off until net starts it */
     pin_out(1, 12, 1);     /* PB12: RS485 receive */
     pin_out(2, 8, 1);      /* PC8: USB host 5 V off */
+    /* PA6, PA7: the inputs, held high by the board's pull-ups. Inputs with no pull, set here in
+     * case the ROM bootloader ran first. */
+    for (int pin = 6; pin <= 7; pin++) {
+        GPIOA->MODER &= ~(3u << (2 * pin));
+        GPIOA->PUPDR &= ~(3u << (2 * pin));
+    }
 
     /* USB OTG FS on PA11 (DM) / PA12 (DP), AF10. */
     for (int pin = 11; pin <= 12; pin++) {

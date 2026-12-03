@@ -41,7 +41,7 @@ static poll_t pl;                     /* the two reads (poll.c builds them) */
 static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
-static inputs_t inp;                  /* the inputs (inputs.c): both off until Task 4 wires them */
+static inputs_t inp;                  /* the inputs (inputs.c): use from the settings, the pins every pass */
 
 /* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
  * (tests/host.sh checks). With relay_control off, PC0 stays an input, as in every build before
@@ -65,6 +65,15 @@ static void relay_mqtt(void) {        /* a command from the broker, if one came 
     relay_command(&rl, p, n, retained);
     board_relay(rl.on);
 }
+/* The inputs (PA6, PA7): their use from the settings, and the pins, debounced in inputs.c. */
+static void inputs_follow(void) {
+    inputs_use(&inp, 0, cfg.input1);
+    inputs_use(&inp, 1, cfg.input2);
+}
+static void inputs_read(void) {
+    const bool c[INPUTS] = {board_input(0), board_input(1)};
+    inputs_sample(&inp, c, board_ms());
+}
 
 /* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
  * prefix or a relay_control change starts discovery afresh (mqtt reconnects, as its
@@ -79,11 +88,12 @@ static void mqtt_apply(void) {
     poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
 }
 
-/* The settings in effect, applied live: the relay (relay_control), the gateway (write list, the
- * controller's line), the module (WiFi, ports, speed; net restarts the module only if one of
- * those changed), MQTT and polling. */
+/* The settings in effect, applied live: the relay (relay_control), the inputs, the gateway (write
+ * list, the controller's line), the module (WiFi, ports, speed; net restarts the module only if
+ * one of those changed), MQTT and polling. */
 static void apply(void) {
     relay_follow();
+    inputs_follow();
     gateway_settings(&cfg);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
     mqtt_apply();
@@ -231,6 +241,11 @@ static void cmd_status(int argc, char **argv) {
                    (unsigned long)line_errors());
     console_printf("line: %s, sent %lu bytes, heard %lu\r\n", port, (unsigned long)sent, (unsigned long)heard);
     console_printf("relay: %s\r\n", !rl.control ? "not in use (control off)" : rl.on ? "on (control on)" : "off (control on)");
+    char il[INPUTS][32];
+    for (int i = 0; i < INPUTS; i++)
+        snprintf(il[i], sizeof il[i], "%d %s, %s", i + 1, inp.in[i].closed ? "closed" : "open",
+                 inp.in[i].use == INPUT_OFF ? "not used" : inputs_active(&inp, i) ? "active" : "inactive");
+    console_printf("inputs: %s; %s\r\n", il[0], il[1]);
     static const char *const from[] = {"loaded", "defaults (none saved)", "defaults (stock's settings erased)",
                                        "defaults (EEPROM read failed)"};
     static const char *const states[] = {"off", "powering on", "probing", "setting up", "joining",
@@ -493,7 +508,7 @@ static const console_cmd_t commands[] = {
 #ifdef TEST_HANG
     {"hang",   "              TEST BUILD: stop feeding the watchdog", cmd_hang},
 #endif
-    {"status", "              uptime, clock, memory, serial errors, the relay, MQTT, settings", cmd_status},
+    {"status", "              uptime, clock, memory, serial errors, the relay, the inputs, MQTT, settings", cmd_status},
     {"show",   "              the settings (never the passwords)", cmd_show},
     {"set",    "<name> <value> change a setting (see show for names)", cmd_set},
     {"relay",  "on|off        switch the relay (needs relay_control on)", cmd_relay},
@@ -518,6 +533,8 @@ int main(void) {
     eeprom_init();
     origin = settings_load(&cfg);
     relay_follow();                        /* off at every start; PC0 enabled (released) if relay_control is on */
+    inputs_follow();
+    inputs_read();                         /* the first sample, taken as it is */
     mod_uart_init(cfg.module_baud);
     gateway_init(&net, &cfg);              /* also opens the controller's line */
     static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, io_broker, NULL};
@@ -560,6 +577,7 @@ int main(void) {
 #endif
         gateway_poll(board_ms());          /* poll's replies come from here */
         poll_tick(&pl, board_ms());
+        inputs_read();                     /* ha then sends a debounced change */
         relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
         ha_tick(&ha, &mq, &pl, &rl, &inp, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
