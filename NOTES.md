@@ -232,6 +232,28 @@ Seen later that night with our own firmware driving the module (`net`):
   build's `modlog` hides it as it records (and keeps client data only as its length, since the
   page's requests carry the web passwords); nothing else may log the module's bytes.
 
+### Updating the module's firmware (tried 2026-12-03, not done)
+
+- **The module runs `at_basic_A247`** (asked again 2026-12-03; `AT+WFVER` answers ERROR).
+- **The user's update, A276** (MXCHIP's files, kept out of the repo): four images named
+  `application.at_combo@emc3290[@release].{all,ota}.bin`. Inside, the version string is
+  `at_basic_A276`, so it is the same family despite "combo". The `.ota.bin` files start with
+  Realtek's AmebaD image header, with the first 4 bytes left blank: the updater writes the
+  "valid" mark last, so a failed update should leave the old image running. The `.all.bin` files
+  are whole-flash images for a factory flasher; `kv_tool` builds a `kvro.bin` with the UART
+  defaults to go with them.
+- **A276 updates itself with `AT+URLOTA`** (HTTP download). It has no `AT+OTACHECK` or
+  `AT+OTASTART` (the manual's cloud update).
+- **A247 has no update command we can find.** `AT+URLOTA=` with a URL (quoted or not, with or
+  without `http://`, as host,port,path) answers ERROR at once, exactly as a made-up command does,
+  and the Mac's HTTP server saw no request. The module has no config server listening while
+  joined (ports 8000, 8080, 8888, 9000 closed). A276 has one (`/config-read`, `/config-write`,
+  and `/OTA` taking `application/ota-stream`), apparently only in EasyLink/SoftAP setup mode.
+- **The STM32's USART2 is the module's AT UART, not its boot-log UART:** nothing arrives at
+  115200 when the module powers up. So the module's ROM download mode can't be reached through
+  the board; it needs wires to the module's own pins (not yet identified) and a Realtek or
+  MXCHIP flasher with the `.all.bin`.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
