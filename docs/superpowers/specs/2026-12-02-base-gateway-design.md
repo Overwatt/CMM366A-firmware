@@ -73,16 +73,27 @@ Apache-2.0).
 
 ## Data flows
 
-**Gateway request.** The module pushes `+CIPEVENT:SOCKET,<id>,<rport>,<len>,<data>` for the
-port-502 server → `at` hands `(server, rport, bytes)` to `net` → `gateway` maps the remote port
-to a `modbus` client slot (opened at `+CIPEVENT:CLIENT,CONNECTED,<ip>,<rport>`, with
-`may_write` from the write list) → `modbus` queues the request, and when the line is free asks
-`uart` to send the RTU frame (PB12 low, then high after the last stop bit) → the reply bytes go
-back into `modbus` → `modbus` hands the Modbus TCP reply to `gateway` → `net` queues
-`AT+CIPSEND=<id>,<rport>,<len>` and the data.
+**Gateway request.** The flow (the formats were confirmed on the A247 module; see NOTES.md):
+1. The module pushes `+CIPEVENT:SOCKET,0,<rport>,<len>,<raw bytes>`.
+2. `at` hands `(rport, bytes)` to `net`.
+3. **The event doesn't name the server, and data can come before the client's
+   `+CIPEVENT:CLIENT,CONNECTED,<ip>,<rport>`.** So `net` keeps one record per remote port:
+   - its IP;
+   - its kind (unknown, Modbus or HTTP), decided by its first bytes. A Modbus TCP header has
+     protocol id 0 at offsets 2-3; HTTP starts with a method in letters;
+   - and, until the IP is known, up to 260 bytes of early data.
+4. Bytes for a Modbus client go to `gateway`, which gives each Modbus client a `modbus` client
+   slot. `may_write` comes from the write list and the client's IP.
+5. `modbus` queues the request. When the line is free, it asks `uart` to send the RTU frame:
+   PB12 low, then high after the last stop bit.
+6. The reply bytes go back into `modbus`, which hands the Modbus TCP reply to `gateway`.
+7. `net` sends it: `AT+CIPSEND=<server id>,<rport>,<len>`, wait for `>`, then the raw bytes, at
+   most 1024 per send.
 
-The exact event and send formats on A247 are confirmed on the hardware first (plan task 1);
-the formats above come from strings in the A276 image.
+Other module limits:
+- **8 clients at most.** `gateway` serves 4 at once and closes a 5th Modbus client with
+  `AT+CIPSTOP=1,<rport>`.
+- After `CIPSTART` and `CIPSTOP`, `net` probes with `AT` until OK before its next command.
 
 **Write permission.** Reads are function codes 1, 2, 3, 4 and 43/14 (device identification).
 Everything else is a write. A client may write only if its IP matches the write list.
@@ -153,8 +164,9 @@ Settings v1:
   - Three failed commands in a row, or no reply in 5 s, powers the module off via PB0 for 1 s, then starts it again.
   - Losing WiFi (`+WEVENT:STATION_DOWN`) drops the client table. The module rejoins by itself; servers reopen on `STATION_UP`.
 - **Serial speed:** start at 115200. If a test proves it reliable, the firmware sets the module to
-  921600 (both ends). The setting is stored in the settings, so a module reset falls back
-  cleanly. If the module doesn't answer at the stored speed, the firmware tries 115200.
+  460800 (both ends). That's the fastest clean rate from APB1's 30 MHz: 0.2 % error, against
+  1.4 % at 921600. The setting is stored in the settings, so a module reset falls back cleanly.
+  If the module doesn't answer at the stored speed, the firmware tries 115200.
 
 ## LEDs
 

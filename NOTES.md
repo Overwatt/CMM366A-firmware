@@ -174,17 +174,46 @@ Our firmware must stop socket 0 and turn off its auto-connect.
 - Our firmware can keep its own settings here (in a separate region from stock's, or overwriting it
   once the user agrees).
 
-## MXCHIP AT firmware events (strings in the A276 image; the module runs A247, check on the module)
+## The WiFi module on the hardware (A247), tested 2026-12-02
 
-- `+CIPEVENT:CLIENT,CONNECTED,<ip>,<port>` and `+CIPEVENT:CLIENT,CLOSED,<ip>,<port>`: **a TCP server
-  reports each client's IP and port.** That allows the IP write allow-list: record ip by remote port
-  at connect, then look it up for each frame.
-- `+CIPEVENT:SOCKET,<id>,<len>,<data>` (client socket) and `+CIPEVENT:SOCKET,<id>,<rport>,<len>,<data>`
-  (server socket, by remote port): incoming data, pushed when CIPRECVCFG is 1. The field order is
-  inferred from the format strings; test it.
-- `+CIPEVENT:<id>,SERVER,CONNECTED|DISCONNECTED|CLOSED`, the same for UDP; `+CIPEVENT:UDP_BROADCAST,...`.
-- `+CIPRECV:<len>,<data>` for pull mode.
-- `+WEVENT:STATION_UP|STATION_DOWN|AP_UP|AP_DOWN`; `+MQTTEVENT:<n>[,...]`.
+Tested through the bring-up console's bridge (`tools/modat.py`), with Mac clients over WiFi.
+The raw log is in the gitignored dumps/module-spike/.
+
+- **Stock's cloud client is off:** `AT+CIPAUTOCONN=0,0` then `AT+CIPSTOP=0`. Auto-connect now
+  reads 0. (Writing this was allowed by the user that night.)
+- **Joining:** `AT+WJAP=<ssid>,<key>` answers OK after about 4 s. `+WEVENT:STATION_UP` can come
+  with a quick `STATION_DOWN` and a second `UP` while it settles; wait for `AT+WJAPS` →
+  `STATION_UP`. `AT+WJAP?` gives `<ssid>,<bssid>,<channel>,<rssi>`. `AT+WJAPIP?` gives
+  `<ip>,<mask>,<gateway>,<dns>`.
+- **After some commands the module stalls for a moment and keeps only 16 bytes of the next
+  command.** Seen after `AT+CIPSTART` and `AT+CIPSTOP`, perhaps a flash save (`AT+CIPCFGSAVE`
+  exists). The next command came back cut at 16 characters with no OK, or as ERROR. With a 1 s
+  pause between such commands it never happened. A 3-byte `AT\r` fits in the 16 bytes, so
+  probing with `AT` until OK is a safe way to wait.
+- **Servers:** `AT+CIPSTART=<id>,tcp_server,<port>` (ids 1 and 2 used, for 502 and 80).
+  `AT+CIPSTATUS=<id>` → `+CIPSTATUS:tcp_server,0`.
+- **Client connects:** `\r\n+CIPEVENT:CLIENT,CONNECTED,<ip>,<rport>\r\n`; closes:
+  `+CIPEVENT:CLIENT,CLOSED,<ip>,<rport>`.
+  - **The event doesn't say which server.**
+  - **A client's data can arrive before its CONNECTED event.**
+- **Data:** `\r\n+CIPEVENT:SOCKET,0,<rport>,<len>,<len raw bytes>\r\n`. The bytes may hold
+  `\r\n`, so count them; don't look for line ends. **The id is always 0** (for clients of
+  server 1 and of server 2 alike), so it doesn't name the server either.
+  - The firmware tells Modbus TCP from HTTP by the first bytes. A Modbus TCP header has protocol
+    id 0 at offsets 2-3; an HTTP request starts with a method in letters.
+- **Sending:** `AT+CIPSEND=<server id>,<rport>,<len>\r`. The module answers `>`; then send exactly
+  `<len>` raw bytes, and it answers `OK`.
+  - **At most 1024 bytes per send** (1025 fails). That matches `+UARTFOMAT:1024,100`.
+  - A wrong server id (the client belongs to the other server) gives ERROR.
+  - The manual's `<len>.<data>` form fails: the module ends the line at the first `\r`.
+  - Sending fewer bytes than promised gives ERROR after about 2 s.
+- **Closing one client:** `AT+CIPSTOP=<server id>,<rport>`; the client sees the connection close.
+- **At most 8 clients connected at once.** A 9th and 10th were accepted by TCP and then reset;
+  only 8 CONNECTED events came.
+- A client's remote port is its only handle, so two hosts using the same source port at once
+  would be confused. It's unlikely, and can't be fixed at our end.
+- Module UART speed: USART2 runs from APB1 (30 MHz). 460800 gives 0.2 % baud error; 921600
+  gives 1.4 %. So 460800 is the fastest clean speed.
 
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
