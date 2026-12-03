@@ -22,4 +22,15 @@ t http   -Isrc/lib -Isrc/app tests/test_http.c src/app/http.c
 t modlog -Isrc/lib -Isrc/app tests/test_modlog.c src/app/modlog.c src/app/at.c src/lib/ip4.c
 t blink  -Isrc/app tests/test_blink.c src/app/blink.c
 t hsc941 -Isrc/lib -Isrc/app tests/test_hsc941.c src/app/hsc941.c
+t poll   -Isrc/lib -Isrc/app tests/test_poll.c src/app/poll.c src/app/hsc941.c
+# Safety (the spec): the CMM's own Modbus requests are poll's two reads. Only gateway.c calls
+# modbus_local, once; only main.c calls gateway_local, at most once (passing poll's requests).
+# Comments must not use either name followed by "(".
+own=$(grep -rn 'modbus_local(' src/app src/hw | grep -v '^src/app/gateway\.c:')
+k=$(grep -c 'modbus_local(' src/app/gateway.c)
+via=$(grep -rn 'gateway_local(' src/app src/hw | grep -v -e '^src/app/gateway\.[ch]:' -e '^src/app/main\.c:')
+m=$(grep -c 'gateway_local(' src/app/main.c)
+if [ -n "$own$via" ] || [ "$k" -ne 1 ] || [ "$m" -gt 1 ]; then
+  echo "safety: FAILED (modbus_local outside gateway.c, or gateway_local outside main.c)"; echo "$own$via"; fail=1
+else echo "safety: ok"; fi
 exit $fail

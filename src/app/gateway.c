@@ -33,8 +33,11 @@ static void io_reply(void *ctx, int client, const uint8_t *d, size_t n) {
         net_close(gw_net, cl[client].rport);
     }
 }
+static void (*local_fn)(uint32_t tag, int status, const uint8_t *pdu, size_t n);
+
 static void io_local(void *ctx, uint32_t tag, int status, const uint8_t *pdu, size_t n) {
-    (void)ctx; (void)tag; (void)status; (void)pdu; (void)n;   /* the gateway makes no requests */
+    (void)ctx;
+    if (local_fn) local_fn(tag, status, pdu, n);
 }
 
 static void line_settings(const cfg_t *c) {
@@ -129,3 +132,9 @@ bool gateway_client(int i, uint32_t *ip, bool *w) {
 }
 
 bool gateway_alarm(void) { return timeouts_in_a_row >= 3; }
+
+bool gateway_local(uint8_t unit, const uint8_t *pdu, uint16_t len, uint32_t tag) {
+    return modbus_local(&mb, unit, pdu, len, 0, tag);        /* 0: the line timeout */
+}
+
+void gateway_local_handler(void (*fn)(uint32_t tag, int status, const uint8_t *pdu, size_t n)) { local_fn = fn; }
