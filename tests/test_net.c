@@ -16,18 +16,20 @@
 
 /* cmd: the whole line, or a prefix if it ends in '*'. reply: bytes after the echo; SILENT: no echo
  * and no reply. after: AT+CIPSEND only, once the payload is in. uses: 0 = always, n = the next n
- * matches. stall: then the module keeps only the first 16 bytes it hears for this many ms. */
-typedef struct { const char *cmd, *reply, *after; int uses; uint32_t stall; } rule_t;
+ * matches. stall: then the module keeps only the first 16 bytes it hears for this many ms.
+ * delay: the module is busy this long before it answers (it keeps what it hears meanwhile). */
+typedef struct { const char *cmd, *reply, *after; int uses; uint32_t stall, delay; } rule_t;
+#define WJAPIP_REPLY "\r\n+WJAPIP:192.0.2.128,255.255.255.0,192.0.2.1,192.0.2.53\r\n" OK
 static const rule_t healthy[] = {
-    {"AT", OK, 0, 0, 0}, {"AT+UART=*", OK, 0, 0, 0},
-    {"AT+WEVENT=ON", OK, 0, 0, 0}, {"AT+CIPEVENT=ON", OK, 0, 0, 0}, {"AT+CIPRECVCFG=1", OK, 0, 0, 0},
-    {"AT+CIPAUTOCONN=0", "\r\n+CIPAUTOCONN:0\r\n" OK, 0, 0, 0}, {"AT+CIPAUTOCONN=0,0", OK, 0, 0, 0},
-    {"AT+CIPSTOP=*", OK, 0, 0, 0}, {"AT+MQTTAUTOSTART=0", OK, 0, 0, 0}, {"AT+WJAP=*", OK, 0, 0, 0},
-    {"AT+WJAPS", "\r\n+WJAPS:STATION_UP\r\n" OK, 0, 0, 0},
-    {"AT+WJAPIP?", "\r\n+WJAPIP:192.0.2.128,255.255.255.0,192.0.2.1,192.0.2.53\r\n" OK, 0, 0, 0},
-    {"AT+WJAP?", "\r\n+WJAP:TESTNET,0,11,-55\r\n" OK, 0, 0, 0},
-    {"AT+CIPSTART=*", OK, 0, 0, 0}, {"AT+CIPSEND=*", ">", OK, 0, 0},
-    {0, 0, 0, 0, 0}
+    {"AT", OK, 0, 0, 0, 0}, {"AT+UART=*", OK, 0, 0, 0, 0},
+    {"AT+WEVENT=ON", OK, 0, 0, 0, 0}, {"AT+CIPEVENT=ON", OK, 0, 0, 0, 0}, {"AT+CIPRECVCFG=1", OK, 0, 0, 0, 0},
+    {"AT+CIPAUTOCONN=0", "\r\n+CIPAUTOCONN:0\r\n" OK, 0, 0, 0, 0}, {"AT+CIPAUTOCONN=0,0", OK, 0, 0, 0, 0},
+    {"AT+CIPSTOP=*", OK, 0, 0, 0, 0}, {"AT+MQTTAUTOSTART=0", OK, 0, 0, 0, 0}, {"AT+WJAP=*", OK, 0, 0, 0, 0},
+    {"AT+WJAPS", "\r\n+WJAPS:STATION_UP\r\n" OK, 0, 0, 0, 0},
+    {"AT+WJAPIP?", WJAPIP_REPLY, 0, 0, 0, 0},
+    {"AT+WJAP?", "\r\n+WJAP:TESTNET,0,11,-55\r\n" OK, 0, 0, 0, 0},
+    {"AT+CIPSTART=*", OK, 0, 0, 0, 0}, {"AT+CIPSEND=*", ">", OK, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0}
 };
 
 static struct {
@@ -38,7 +40,10 @@ static struct {
     char     wl[256]; size_t wn;       /* the line net is writing */
     char     ml[256]; size_t mn;       /* the line the module is reading */
     size_t   payload, got; const char *after;
-    bool     stalled; uint32_t stall_until; uint8_t stall[16]; size_t stalln;
+    bool     stalled; uint32_t stall_until; uint8_t stall[256]; size_t stalln, keep;
+    char     held[512]; size_t heldn; bool holding;   /* a busy module's answer, out when it ends */
+    size_t   room;                     /* what the UART takes in one write (more: refused) */
+    int      refuse_payload;           /* refuse this many payload writes */
     uint8_t  out[8192]; size_t outn;   /* the module's bytes net hasn't read yet */
     size_t   rate;                     /* at most this many reach net a tick (11: 115200 baud); 0: all */
     char     cmd[MAXCMD][48]; uint32_t cmd_t[MAXCMD]; int ncmd;   /* lines net wrote; "P<n>": a payload */
@@ -89,6 +94,13 @@ static void out(const void *d, size_t k)
     F.outn += k;
 }
 static void outs(const char *s) { out(s, strlen(s)); }
+static void say(const char *s)                                /* the module's answer: now, or when no longer busy */
+{
+    if (!F.holding) { outs(s); return; }
+    CHECK(F.heldn + strlen(s) <= sizeof F.held);
+    memcpy(F.held + F.heldn, s, strlen(s));
+    F.heldn += strlen(s);
+}
 static bool fits(const char *pat, const char *line)
 {
     size_t k = strlen(pat);
@@ -105,15 +117,17 @@ static void answer(const char *line)
     }
     for (const rule_t *h = healthy; h->cmd && !r; h++) if (fits(h->cmd, line)) r = h;
     if (r && !r->reply) return;
-    outs(line); outs("\r");                                   /* the echo */
-    if (!r) { outs(ERR); return; }
-    outs(r->reply);
+    if (r && r->delay) { F.holding = F.stalled = true; F.stall_until = now + r->delay; F.keep = sizeof F.stall; }
+    say(line); say("\r");                                    /* the echo */
+    say(r ? r->reply : ERR);
+    F.holding = false;
+    if (!r) return;
     if (!strncmp(line, "AT+UART=", 8) && !F.keeps_speed) F.next_speed = (uint32_t)strtoul(line + 8, 0, 10);
     if (!strncmp(line, "AT+CIPSEND=", 11) && r->reply[strlen(r->reply) - 1] == '>') {
         F.payload = strtoul(strrchr(line, ',') + 1, 0, 10);
         F.got = 0; F.after = r->after;
     }
-    if (r->stall) { F.stalled = true; F.stall_until = now + r->stall; }
+    if (r->stall) { F.stalled = true; F.stall_until = now + r->stall; F.keep = 16; }
 }
 static void mod_byte(uint8_t c)                               /* the module reads a byte */
 {
@@ -138,9 +152,12 @@ static bool unread(void)                                     /* reply bytes net 
     for (size_t i = 0; i < F.outn; i++) if (F.out[i] != '\r' && F.out[i] != '\n') return true;
     return false;
 }
+static size_t f_room(void *ctx) { (void)ctx; return F.room; }
 static size_t f_write(void *ctx, const uint8_t *d, size_t n)
 {
     (void)ctx;
+    if (n > F.room) return 0;                                 /* all or nothing */
+    if (F.payload && F.got == 0 && F.refuse_payload) { F.refuse_payload--; return 0; }
     for (size_t i = 0; i < n; i++) {
         uint8_t c = d[i];
         if (F.payload) {
@@ -151,7 +168,7 @@ static size_t f_write(void *ctx, const uint8_t *d, size_t n)
             else if (F.wn < sizeof F.wl - 1) F.wl[F.wn++] = (char)c;
         }
         if (!F.on || F.uart != F.speed) continue;
-        if (F.stalled) { if (F.stalln < sizeof F.stall) F.stall[F.stalln++] = c; continue; }
+        if (F.stalled) { if (F.stalln < F.keep) F.stall[F.stalln++] = c; continue; }
         mod_byte(c);
     }
     return n;
@@ -176,13 +193,14 @@ static void f_data(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8
     ev("data %d %u %s %s", kind, rport, a, hex);
 }
 static void f_closed(void *ctx, int kind, uint16_t rport) { (void)ctx; ev("closed %d %u", kind, rport); }
-static const net_io_t io = { f_write, f_power, f_baud, f_data, f_closed, 0 };
+static const net_io_t io = { f_write, f_room, f_power, f_baud, f_data, f_closed, 0 };
 
 static void tick(void)
 {
-    if (F.stalled && (int32_t)(now - F.stall_until) >= 0) {    /* the stall ends: what it kept */
-        uint8_t b[16]; size_t k = F.stalln;
+    if (F.stalled && (int32_t)(now - F.stall_until) >= 0) {    /* the stall ends: its answer, what it kept */
+        uint8_t b[sizeof F.stall]; size_t k = F.stalln;
         memcpy(b, F.stall, k); F.stalln = 0; F.stalled = false;
+        out(F.held, F.heldn); F.heldn = 0;
         for (size_t i = 0; i < k; i++) mod_byte(b[i]);
     }
     if (F.outn) {
@@ -201,12 +219,18 @@ static void run(uint32_t ms) { while (ms--) { now++; tick(); } }
 static void rule(const char *cmd, const char *reply, const char *after, int uses, uint32_t stall)
 {
     CHECK(F.nover < 15);
-    F.over[F.nover++] = (rule_t){cmd, reply, after, uses, stall};
+    F.over[F.nover++] = (rule_t){cmd, reply, after, uses, stall, 0};
+}
+static void rule_late(const char *cmd, const char *reply, int uses, uint32_t delay)
+{
+    CHECK(F.nover < 15);
+    F.over[F.nover++] = (rule_t){cmd, reply, 0, uses, 0, delay};
 }
 static void reset(uint32_t module_speed)
 {
     memset(&F, 0, sizeof F);
     F.speed = F.next_speed = module_speed;
+    F.room = 2048;                                     /* USART2's TX ring */
     now = T0;
     net_init(&net, &io);
 }
@@ -270,6 +294,16 @@ static long evtime(const char *what, int nth)   /* the time of the nth event nam
         if (strstr(line, what) && --nth == 0) return atol(line);
     }
     return -1;
+}
+static size_t evdatalen(int nth)                   /* bytes in the nth data event */
+{
+    for (const char *l = F.ev; *l; l = strchr(l, '\n') + 1) {
+        const char *e = strchr(l, '\n'), *h = e;
+        if (strncmp(strchr(l, ' ') + 1, "data ", 5) || --nth) continue;
+        while (h > l && h[-1] != ' ') h--;
+        return (size_t)(e - h) / 2;
+    }
+    return 0;
 }
 static uint32_t ip(const char *s) { uint32_t v = 0; CHECK(ip4_parse(s, &v)); return v; }
 static void sock(uint16_t rport, const void *d, size_t n)
@@ -368,7 +402,7 @@ static void t_uart_once(void)
     CHECK(F.uart == 460800 && st().restarts == 0 && st().cmd_errors == 0);
     /* not after a fault restart either */
     clear();
-    rule("AT", SILENT, 0, 3, 0);                       /* three keepalives unanswered */
+    F.speed = 1;                                       /* deaf until its next power-up */
     run(30000 + 3 * 5000 + 1000 + 1500 + 300 * 10 + 1000);
     CHECK(st().restarts == 1 && st().state == NET_UP && count("AT+UART") == 0 && F.uart == 460800);
 }
@@ -384,19 +418,19 @@ static void t_timeouts(void)
     run(4999);
     CHECK(count("AT+WEVENT=ON") == 1 && st().cmd_errors == 0);
     run(1);
-    CHECK(count("AT+WEVENT=ON") == 2 && st().cmd_errors == 1);
-    run(10000);
-    CHECK(evtime("power 0", 1) == 16501 && st().restarts == 1 && st().cmd_errors == 3);
-    CHECK(st().state == NET_RESTART);
-    EXPECT(cmds(0), "AT|AT+WEVENT=ON|AT+WEVENT=ON|AT+WEVENT=ON");
-    run(999);
-    CHECK(evcount("power 1") == 1);
-    run(1);
-    CHECK(evtime("power 1", 2) == 17501 && st().state == NET_POWERING);
-    run(1500 + 1 + 15000);
-    CHECK(evtime("power 0", 2) == 34002 && st().restarts == 2);
+    CHECK(st().cmd_errors == 1 && F.ncmd == 3 && F.cmd_t[2] == 6501);   /* a settle probe first */
+    run(17103 - 6501);                                 /* to the restart */
+    EXPECT(cmds(0), "AT|AT+WEVENT=ON|AT|AT+WEVENT=ON|AT|AT+WEVENT=ON");
+    /* each retry waits for the probe and 300 ms for the late answer that doesn't come */
+    CHECK(F.cmd_t[3] == 6802 && F.cmd_t[5] == 12103);
+    CHECK(evtime("power 0", 1) == 17103 && st().restarts == 1 && st().cmd_errors == 3);
+    run(1000);
+    CHECK(evtime("power 1", 2) == 18103);
+    int k = F.ncmd;
+    run(1500 + 3 * 5000 + 2 * 302 + 10);
+    CHECK(evcount("power 0") == 2 && st().restarts == 2 && F.ncmd == k + 6);
     run(2000);
-    CHECK(evtime("power 1", 3) == 36002);
+    CHECK(evtime("power 1", 3) - evtime("power 0", 2) == 2000);
 }
 
 /* ---- 1, 2: 20 probes unanswered → restart; the off time doubles to 60 s; 10 min UP resets it ---- */
@@ -514,6 +548,24 @@ static void t_join(void)
     until_up(1000);
     EXPECT(cmds(i), "AT+WJAP=TESTNET,TESTKEY|AT|AT+WJAP=TESTNET,TESTKEY|AT|AT+WJAPS|AT+WJAPIP?|AT+WJAP?|"
                     "AT+CIPSTART=1,tcp_server,502|AT|AT+CIPSTART=2,tcp_server,80|AT");
+
+    reset(115200);                                     /* DHCP not done yet: ask again, 2 s apart */
+    rule("AT+WJAPIP?", "\r\n+WJAPIP:0.0.0.0,0.0.0.0,0.0.0.0,0.0.0.0\r\n" OK, 0, 2, 0);
+    start("TESTNET", 115200);
+    until_up(10000);
+    i = find("AT+WJAPIP?");
+    EXPECT(cmds(i), "AT+WJAPIP?|AT+WJAPIP?|AT+WJAPIP?|AT+WJAP?|AT+CIPSTART=1,tcp_server,502|AT|"
+                    "AT+CIPSTART=2,tcp_server,80|AT");
+    CHECK(F.cmd_t[i + 1] - F.cmd_t[i] == 2000 && F.cmd_t[i + 2] - F.cmd_t[i + 1] == 2000);
+    CHECK(st().ip == ip("192.0.2.128") && st().cmd_errors == 0);
+
+    reset(115200);                                     /* never an address: the join timeout */
+    rule("AT+WJAPIP?", "\r\n+WJAPIP:0.0.0.0,0.0.0.0,0.0.0.0,0.0.0.0\r\n" OK, 0, 0, 0);
+    start("TESTNET", 115200);
+    run(62000);
+    i = find("AT+WJAP=TESTNET,TESTKEY");
+    CHECK(evtime("power 0", 1) == (long)F.cmd_t[i] + 60000 && st().restarts == 1);
+    CHECK(count("AT+WJAPIP?") == 30 && count("AT+CIPSTART") == 0);
 }
 
 /* ---- 6: servers: CIPSTART ERROR → CIPSTOP=<id>, one retry, then restart; no sends before UP ---- */
@@ -604,11 +656,35 @@ static void t_clients(void)
     CHECK(evcount("data") == 0 && net_kind(&net, 40003) == NET_KIND_UNKNOWN && st().clients == 0);
     CHECK(st().dropped == 1 && st().cmd_errors == 0);
 
+    memset(big, 'a', 1100); memcpy(big, "GET /", 5);
+    up();                                              /* C1: a 500-byte request after CONNECTED */
+    conn(40002); sock(40002, big, 500); run(3);
+    CHECK(evcount("data 2 40002") == 1 && evdatalen(1) == 500 && st().dropped == 0 && F.ncmd == 0);
+    sock(40002, big, 1100); run(3);                    /* every piece whole */
+    CHECK(evcount("data 2 40002") == 2 && evdatalen(2) == 1100);
+    up();                                              /* a 1000-byte one before CONNECTED: held */
+    sock(40002, big, 1000); run(3);
+    CHECK(evcount("data") == 0);
+    conn(40002); run(2);
+    CHECK(evcount("data 2 40002") == 1 && evdatalen(1) == 1000 && st().dropped == 0 && F.ncmd == 0);
+
+    up();                                              /* kind unknown 10 s after CONNECTED: closed */
+    conn(40001); run(1);
+    run(9999);
+    CHECK(F.ncmd == 0 && st().clients == 1);
+    run(1);
+    EXPECT(cmds(0), "AT+CIPSTOP=1,40001");
+    CHECK(st().dropped == 1);
+    mb_client(40002);                                  /* a quiet Modbus client stays */
+    run(60000);
+    CHECK(net_kind(&net, 40002) == NET_KIND_MODBUS && count("AT+CIPSTOP=1,40002") == 0 && st().dropped == 1);
+
     up();                                              /* kind waits for 4 bytes, ip for CONNECTED */
     conn(40004); sock(40004, "GE", 2); run(3);
     CHECK(evcount("data") == 0 && net_kind(&net, 40004) == NET_KIND_UNKNOWN);
-    sock(40004, "T /", 3); run(2);
-    CHECK(evcount("data 2 40004 192.0.2.19 474554202f") == 1);
+    sock(40004, "T /", 3); run(2);                     /* the held bytes, then the piece whole */
+    CHECK(evcount("data 2 40004 192.0.2.19 4745\n") == 1 && evcount("data 2 40004 192.0.2.19 54202f\n") == 1);
+    CHECK(evtime("4745\n", 1) == evtime("54202f\n", 1) && strstr(F.ev, "4745\n") < strstr(F.ev, "54202f\n"));
 
     up();                                              /* CLOSED → closed, entry freed */
     mb_client(40001);
@@ -633,8 +709,8 @@ static void t_early_drop(void)
     CHECK(st().dropped == 1 && evcount("data") == 0 && evcount("closed") == 0 && st().cmd_errors == 0);
 
     up();                                              /* early overflow (HTTP: server 2) */
-    memset(big, 'x', 300); memcpy(big, "GET ", 4);
-    sock(40004, big, 200); sock(40004, big + 200, 61);
+    memset(big, 'x', 1200); memcpy(big, "GET ", 4);
+    sock(40004, big, 1000); sock(40004, big + 1000, 101);
     run(5);
     EXPECT(cmds(0), "AT+CIPSTOP=2,40004|AT");
     CHECK(st().dropped == 1 && evcount("data") == 0);
@@ -724,30 +800,31 @@ static void t_send_errors(void)
     http_client(40002);
     rule("AT+CIPSEND=*", ">", ERR, 2, 0);              /* prompt, then ERROR after the bytes */
     CHECK(net_send(&net, 40002, big, 1500));
-    run(20);
-    EXPECT(cmds(0), "AT+CIPSEND=2,40002,1024|P1024|AT+CIPSEND=2,40002,1024|P1024");
+    run(20);                                           /* twice: queue gone, client closed */
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,1024|P1024|AT+CIPSEND=2,40002,1024|P1024|AT+CIPSTOP=2,40002|AT");
     CHECK(st().send_errors == 1 && st().cmd_errors == 0 && net_room(&net) == NET_TXBUF - 4);
-    CHECK(net_kind(&net, 40002) == NET_KIND_HTTP);
-    CHECK(net_send(&net, 40002, big, 10));
-    run(5);
-    EXPECT(cmds(4), "AT+CIPSEND=2,40002,10|P10");
+    char cl[40];
+    snprintf(cl, sizeof cl, "closed %d 40002", NET_KIND_HTTP);
+    CHECK(evcount(cl) == 1 && net_kind(&net, 40002) == NET_KIND_UNKNOWN && st().clients == 0);
+    CHECK(!net_send(&net, 40002, big, 10));
 
-    clear();                                           /* ERROR at once (no prompt) */
+    up();                                              /* ERROR at once (no prompt) */
+    http_client(40002);
     rule("AT+CIPSEND=*", ERR, 0, 2, 0);
     CHECK(net_send(&net, 40002, big, 10));
     run(10);
-    EXPECT(cmds(0), "AT+CIPSEND=2,40002,10|AT+CIPSEND=2,40002,10");
-    CHECK(st().send_errors == 2);
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,10|AT+CIPSEND=2,40002,10|AT+CIPSTOP=2,40002|AT");
+    CHECK(st().send_errors == 1);
 
-    clear();                                           /* no answer: 5 s each */
+    up();                                              /* no answer: 5 s each, a settle after each */
+    http_client(40002);
     rule("AT+CIPSEND=*", SILENT, 0, 2, 0);
     CHECK(net_send(&net, 40002, big, 100));
     run(4999);
     CHECK(count("AT+CIPSEND") == 1);
-    run(5000);
-    CHECK(count("AT+CIPSEND") == 2 && st().send_errors == 2);
-    run(5);
-    CHECK(count("AT+CIPSEND") == 2 && st().send_errors == 3 && st().cmd_errors == 0);
+    run(6000);
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,100|AT|AT+CIPSEND=2,40002,100|AT|AT+CIPSTOP=2,40002|AT");
+    CHECK(F.cmd_t[2] - F.cmd_t[0] == 5301 && st().send_errors == 1 && st().cmd_errors == 0);
 
     /* the client goes while its piece is out: no retry, its queue gone */
     up();
@@ -760,6 +837,109 @@ static void t_send_errors(void)
     CHECK(evcount("closed 1 40001") == 1 && net_room(&net) == NET_TXBUF - 4);
     run(6000);
     CHECK(count("AT+CIPSEND") == 1 && st().send_errors == 0);
+}
+
+/* ---- fix 1.6: the payload goes whole, or the module is restarted ---- */
+static void t_payload_write(void)
+{
+    memset(big, 'p', 1000);
+    up();
+    http_client(40002);
+    F.room = 500;                                      /* the UART can't take the piece yet: wait */
+    CHECK(net_send(&net, 40002, big, 1000));
+    run(50);
+    CHECK(count("AT+CIPSEND") == 0);
+    F.room = 2048;
+    F.refuse_payload = 1;                              /* then the payload is refused once */
+    run(5);
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,1000|P1000");
+    CHECK(F.sentn == 1000 && !memcmp(F.sent, big, 1000) && F.overlap == 0 && st().send_errors == 0);
+
+    up();                                              /* a retry waits for room too */
+    http_client(40002);
+    rule("AT+CIPSEND=*", SILENT, 0, 1, 0);
+    CHECK(net_send(&net, 40002, big, 1000));
+    run(2);
+    F.room = 500;
+    run(6000);                                         /* timed out, settled, retry held */
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,1000|AT");
+    F.room = 2048;
+    run(5);
+    EXPECT(cmds(0), "AT+CIPSEND=2,40002,1000|AT|AT+CIPSEND=2,40002,1000|P1000");
+
+    up();
+    http_client(40002);
+    F.refuse_payload = 1 << 30;                        /* never taken: nothing else goes, restart in 1 s */
+    CHECK(net_send(&net, 40002, big, 10));
+    run(2);
+    run(999);
+    CHECK(evcount("power 0") == 0 && F.ncmd == 1);
+    run(1);
+    CHECK(evcount("power 0") == 1 && st().restarts == 1);
+}
+
+/* ---- fix 1.4, 1.7, 1.8: failures in a row; MQTTAUTOSTART's ERROR; late answers ---- */
+static void t_failures(void)
+{
+    reset(115200);                                     /* CIPAUTOCONN=0 always ERROR: restart after 3 */
+    rule("AT+CIPAUTOCONN=0", ERR, 0, 0, 0);
+    start("TESTNET", 115200);
+    run(2000);
+    EXPECT(cmds(0), "AT|AT+WEVENT=ON|AT+CIPEVENT=ON|AT+CIPRECVCFG=1|AT+CIPAUTOCONN=0|AT|AT+CIPAUTOCONN=0|AT|"
+                    "AT+CIPAUTOCONN=0");
+    CHECK(evcount("power 0") == 1 && st().restarts == 1 && st().cmd_errors == 3);
+
+    reset(115200);                                     /* this module answers MQTTAUTOSTART=0 with ERROR */
+    rule("AT+MQTTAUTOSTART=0", ERR, 0, 0, 0);
+    start("TESTNET", 115200);
+    until_up(5000);
+    EXPECT(cmds(0), START_CMDS);
+    CHECK(st().cmd_errors == 0);
+
+    /* a late answer to a timed-out command is let in before the next command (115200 pace) */
+    reset(115200);
+    F.rate = 11;
+    rule_late("AT+WJAPIP?", WJAPIP_REPLY, 1, 5200);
+    start("TESTNET", 115200);
+    until_up(15000);
+    int i = find("AT+WJAPIP?");
+    EXPECT(cmds(i), "AT+WJAPIP?|AT|AT+WJAPIP?|AT+WJAP?|AT+CIPSTART=1,tcp_server,502|AT|"
+                    "AT+CIPSTART=2,tcp_server,80|AT");
+    CHECK(st().cmd_errors == 1 && F.overlap == 0 && st().ip == ip("192.0.2.128"));
+}
+
+/* ---- fix 1.5, 1.10: client stops that time out; more stops than the list holds ---- */
+static void t_stops(void)
+{
+    up();                                              /* a CIPSTOP never answered: given up after two */
+    mb_client(40001);
+    rule("AT+CIPSTOP=*", SILENT, 0, 0, 0);
+    conn(40003); sock(40003, "\x01\x02\x03\x04", 4);
+    run(1);
+    CHECK(net_send(&net, 40001, MB, sizeof MB));
+    uint32_t t = now - T0;
+    run(15000);
+    EXPECT(cmds(0), "AT+CIPSTOP=1,40003|AT|AT+CIPSTOP=1,40003|AT|AT+CIPSEND=1,40001,12|P12");
+    CHECK(F.cmd_t[4] - t < 15000 && st().restarts == 0 && st().cmd_errors == 2 && st().dropped == 1);
+
+    up();                                              /* three CIPSTOP timeouts in a row: restart */
+    rule("AT+CIPSTOP=*", SILENT, 0, 0, 0);
+    conn(40003); sock(40003, "\x01\x02\x03\x04", 4);
+    conn(40004); sock(40004, "\x01\x02\x03\x04", 4);
+    for (int i = 0; i < 20000 && !evcount("power 0"); i++) run(1);     /* to the restart */
+    EXPECT(cmds(0), "AT+CIPSTOP=1,40003|AT|AT+CIPSTOP=1,40003|AT|AT+CIPSTOP=1,40004");
+    CHECK(evtime("power 0", 1) - F.cmd_t[4] == 5000);
+    CHECK(evcount("power 0") == 1 && st().restarts == 1 && st().cmd_errors == 3);
+
+    up();                                              /* 9 to close at once: none lost, each counted once */
+    for (uint16_t p = 40001; p <= 40009; p++) { conn(p); sock(p, "\x01\x02\x03\x04", 4); }
+    run(100);
+    for (uint16_t p = 40001; p <= 40009; p++) {
+        char line[32];
+        snprintf(line, sizeof line, "AT+CIPSTOP=1,%u", p);
+        CHECK(exact(line) == 1);
+    }
+    CHECK(count("AT+CIPSTOP") == 9 && st().dropped == 9 && st().clients == 0 && F.overlap == 0);
 }
 
 /* ---- 11: station down: clients closed, poll WJAPS, servers reopened on UP ---- */
@@ -859,6 +1039,9 @@ int main(void)
     t_full();
     t_send();
     t_send_errors();
+    t_payload_write();
+    t_failures();
+    t_stops();
     t_station_down();
     t_no_ssid();
     t_parser_guard();

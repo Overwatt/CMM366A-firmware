@@ -10,13 +10,14 @@
 #include "at.h"
 
 #define NET_CLIENTS   8          /* the module's limit */
-#define NET_EARLY     260        /* bytes kept for a client whose CONNECTED hasn't come */
+#define NET_EARLY     AT_DATA_MAX /* bytes kept for a client whose CONNECTED hasn't come (one data event) */
 #define NET_TXBUF     6144       /* queued outgoing data, all clients */
 #define NET_PIECE     1024       /* the most one AT+CIPSEND carries */
 enum { NET_OFF, NET_POWERING, NET_PROBING, NET_SETUP, NET_JOINING, NET_SERVERS, NET_UP, NET_RESTART };
 enum { NET_KIND_UNKNOWN, NET_KIND_MODBUS, NET_KIND_HTTP };
 typedef struct {
     size_t (*write)(void *ctx, const uint8_t *d, size_t n);   /* to the module: all or 0 */
+    size_t (*room)(void *ctx);                                 /* bytes write would take now (mod_uart_room) */
     void   (*power)(void *ctx, bool on);                       /* PB0 */
     void   (*baud)(void *ctx, uint32_t baud);                  /* USART2 speed */
     void   (*data)(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8_t *d, size_t n);
@@ -30,7 +31,8 @@ typedef struct {
     uint8_t  clients;        /* connected now */
     uint32_t restarts, cmd_errors, send_errors;
     uint32_t dropped;        /* clients net closed itself: no CONNECTED within 2 s, early data
-                                overflowed, neither Modbus nor HTTP, or the table was full */
+                                overflowed, neither Modbus nor HTTP, no kind 10 s after CONNECTED,
+                                or the table was full */
     bool     no_ssid;        /* no WiFi settings (state stays JOINING, nothing is joined) */
 } net_status_t;
 typedef struct net net_t;    /* defined in net.h so callers can allocate it statically */
@@ -55,11 +57,12 @@ int    net_kind(const net_t *n, uint16_t rport);
 struct net_client {
     bool     used;
     bool     connected;          /* CONNECTED came: ip is known */
-    bool     closing;            /* net_close: AT+CIPSTOP once its queue is empty */
+    bool     closing;            /* net_close, a drop or a failed send: AT+CIPSTOP once its queue
+                                    is empty and the stop list has room; its data is ignored */
     uint8_t  kind;
     uint16_t rport;
     uint32_t ip;
-    uint32_t t_new;              /* when its DATA came first (CONNECTED is due within 2 s) */
+    uint32_t t_wait;             /* first DATA (CONNECTED due in 2 s), then CONNECTED (kind due in 10 s) */
     uint16_t early_n;
     uint8_t  early[NET_EARLY];   /* bytes held until both ip and kind are known */
 };
@@ -85,10 +88,12 @@ struct net {
     uint8_t  result;             /* its OK or ERROR, taken in by net_rx, acted on by net_poll */
     uint8_t  fails;              /* commands failed in a row */
     bool     got;                /* the reply line wanted came */
-    bool     prompted;           /* a send's '>' came and its bytes went */
+    bool     prompted;           /* a send's '>' came */
+    bool     payload_due;        /* ... but its bytes were refused: nothing else goes until they do */
     bool     settle_after;       /* this command can stall the module: probe after it */
-    bool     err_ok;             /* an ERROR is an answer, not a failure (CIPSTOP) */
+    bool     err_ok;             /* an ERROR is an answer, not a failure (CIPSTOP, MQTTAUTOSTART) */
     bool     settle;             /* probe with AT before the next command */
+    uint8_t  owed;               /* 1: the last command timed out, its answer may still come */
     uint32_t t_cmd, cmd_ms;
     uint8_t  probes, answers;    /* AT probes sent and answered (OK or ERROR) */
     bool     probe_ok;
@@ -96,7 +101,7 @@ struct net {
     uint16_t cmd_rport;          /* the client an AT+CIPSTOP is for */
     /* clients, and those waiting for an AT+CIPSTOP */
     struct net_client cl[NET_CLIENTS];
-    struct { uint16_t rport; uint8_t id, alt; } stops[NET_CLIENTS];   /* alt: the id to try on ERROR */
+    struct { uint16_t rport; uint8_t id, alt, tries; } stops[NET_CLIENTS];   /* alt: the id to try on ERROR */
     uint8_t  nstops;
     /* sending: records of rport (2), length (2), bytes; oldest first */
     uint8_t  q[NET_TXBUF];

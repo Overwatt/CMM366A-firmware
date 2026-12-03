@@ -82,7 +82,7 @@ int main(void)
     /* 9 */ { char big[400]; memset(big, 'x', 300); strcpy(big + 300, "\r\nOK\r\n");
               rec_t *r = run(big, 306, 306); expect(r->log, "K9 id0 p0 ip00000000 len0:\nK0 id0 p0 ip00000000 len0:\n");
               r = run(big, 306, 1); assert(r->count[AT_OVERFLOW] == 1 && r->count[AT_OK] == 1); }
-    /* 10 */ { static char s[2100 + 64]; size_t n = (size_t)sprintf(s, "+CIPEVENT:SOCKET,0,1234,2000,");
+    /* 10 */ { static char s[2100 + 64]; size_t n = (size_t)snprintf(s, sizeof s, "+CIPEVENT:SOCKET,0,1234,2000,");
                for (int i = 0; i < 2000; i++) s[n++] = (char)(i * 7 + (i >> 8));
                memcpy(s + n, "\r\nOK\r\n", 6); n += 6;
                static at_rx_t rx; static rec_t r; memset(&r, 0, sizeof r); at_rx_init(&rx);
@@ -115,7 +115,7 @@ int main(void)
       assert(r->count[AT_LINE] == 1 && !r->count[AT_CONNECTED]); }
     /* data containing event-looking text stays data */
     { const char pay[] = "\r\nOK\r\n>+CIPEVENT:CLIENT,CLOSED,192.0.2.1,1\r\n";
-      char s[120]; size_t n = (size_t)sprintf(s, "+CIPEVENT:SOCKET,0,1,%u,", (unsigned)(sizeof pay - 1));
+      char s[120]; size_t n = (size_t)snprintf(s, sizeof s, "+CIPEVENT:SOCKET,0,1,%u,", (unsigned)(sizeof pay - 1));
       memcpy(s + n, pay, sizeof pay - 1); n += sizeof pay - 1; memcpy(s + n, "\r\n", 2); n += 2;
       for (size_t step = 1; step <= 2; step++) {
           rec_t *r = run(s, n, step);

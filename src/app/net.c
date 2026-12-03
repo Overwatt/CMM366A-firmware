@@ -25,6 +25,9 @@
 #define RSSI_MS          60000
 #define IDLE_MS          30000      /* no module traffic this long: AT */
 #define EARLY_MS         2000       /* DATA's CONNECTED must come within this */
+#define KIND_MS          10000      /* a connected client's first 4 bytes must come within this */
+#define PAYLOAD_MS       1000       /* a send's payload refused by the UART this long: restart */
+#define LINE_ROOM        32         /* UART room for an AT+CIPSEND line, besides its payload */
 #define STUCK_MS         1000       /* the parser waiting this long for DATA bytes: reset it */
 #define REC              4          /* send queue record header: rport, length (little-endian) */
 _Static_assert(NET_TXBUF - REC <= 0xFFFF, "a record's length is 16 bits");
@@ -65,7 +68,7 @@ static void command(net_t *n, uint8_t c, const char *fmt, ...)
     if (k < 0) k = 0;
     if (k > (int)sizeof b - 2) k = (int)sizeof b - 2;
     n->settle_after = stalls(b);
-    n->err_ok = !strncmp(b, "AT+CIPSTOP", 10);
+    n->err_ok = !strncmp(b, "AT+CIPSTOP", 10) || !strncmp(b, "AT+MQTTAUTOSTART", 16);   /* the module may say no */
     b[k++] = '\r';
     n->io.write(n->io.ctx, (const uint8_t *)b, (size_t)k);   /* if refused: it times out */
     n->cmd = c; n->result = R_NONE; n->got = false; n->prompted = false;
@@ -73,8 +76,9 @@ static void command(net_t *n, uint8_t c, const char *fmt, ...)
     n->cmd_ms = c == C_WJAP ? WJAP_MS : CMD_MS;
 }
 
-/* AT until OK, PROBE_MS apart. A stalled module may answer several probes at once, so after the
- * first OK the rest are let in (until each probe has its answer, or PROBE_MS) before going on. */
+/* AT until OK, PROBE_MS apart. A stalled module may answer several probes at once, and a command
+ * that timed out may still answer (owed), so after the first OK the rest are let in (until each
+ * probe and the owed answer have come, or PROBE_MS) before going on. */
 static void probe_send(net_t *n)
 {
     n->io.write(n->io.ctx, (const uint8_t *)"AT\r", 3);
@@ -102,7 +106,7 @@ static struct net_client *client_new(net_t *n, uint16_t rport)
         struct net_client *c = &n->cl[i];
         if (c->used) continue;
         memset(c, 0, offsetof(struct net_client, early));
-        c->used = true; c->rport = rport; c->t_new = n->now;
+        c->used = true; c->rport = rport; c->t_wait = n->now;
         return c;
     }
     return 0;
@@ -120,14 +124,18 @@ static void stop_remove(net_t *n, int i)
     memmove(&n->stops[i], &n->stops[i + 1], (size_t)(n->nstops - i) * sizeof n->stops[0]);
 }
 
-/* Queue an AT+CIPSTOP=<id>,<rport>. A client of unknown kind tries server 1, then 2. */
-static void stop_add(net_t *n, uint16_t rport, int kind)
+/* Queue an AT+CIPSTOP=<id>,<rport>; false if the list is full. A client of unknown kind tries
+ * server 1, then 2. */
+static bool stop_add(net_t *n, uint16_t rport, int kind)
 {
-    if (n->nstops >= NET_CLIENTS || stop_find(n, rport) >= 0) return;
+    if (stop_find(n, rport) >= 0) return true;
+    if (n->nstops >= NET_CLIENTS) return false;
     n->stops[n->nstops].rport = rport;
     n->stops[n->nstops].id = kind == NET_KIND_HTTP ? 2 : 1;
     n->stops[n->nstops].alt = kind == NET_KIND_UNKNOWN ? 2 : 0;
+    n->stops[n->nstops].tries = 0;
     n->nstops++;
+    return true;
 }
 
 /* ---------------------------------------------------------------- send queue -- */
@@ -184,12 +192,20 @@ static void client_free(net_t *n, struct net_client *c)
     if (told) n->io.closed(n->io.ctx, kind, rport);
 }
 
-/* net gives up on a client (never seen by its owner): count it and close it. */
+/* net gives up on a client (never seen by its owner): count it, then it is closed like a
+ * net_close'd one (it stays in the table until the stop list has room). */
 static void drop(net_t *n, struct net_client *c)
 {
     n->dropped++;
-    stop_add(n, c->rport, c->kind);
-    client_free(n, c);
+    c->closing = true;
+    c->early_n = 0;
+}
+
+/* A client with no room in the table: close it unseen. If the stop list is full too, it is
+ * refused again at its next event. */
+static void refuse(net_t *n, uint16_t rport)
+{
+    if (stop_add(n, rport, NET_KIND_UNKNOWN)) n->dropped++;
 }
 
 static void clients_clear(net_t *n)
@@ -221,7 +237,7 @@ static void module_off(net_t *n, bool fault)
         n->backoff_ms = ms * 2 < BACKOFF_MAX_MS ? ms * 2 : BACKOFF_MAX_MS;
     }
     n->io.power(n->io.ctx, false);
-    n->cmd = C_NONE; n->settle = false; n->fails = 0; n->piece_n = 0;
+    n->cmd = C_NONE; n->settle = false; n->owed = 0; n->fails = 0; n->piece_n = 0; n->payload_due = false;
     clients_clear(n);
     at_rx_init(&n->rx);
     n->ip = 0; n->rssi = 0;
@@ -244,23 +260,41 @@ static void station_down(net_t *n)
     join_begin(n, J_POLL);            /* the module rejoins by itself */
 }
 
+/* A send ended. Failed twice: its queue goes and the client is closed (a cut reply is worse
+ * than none). */
+static void sent(net_t *n, int r)
+{
+    struct net_client *c = client(n, n->piece_rport);
+    if (r == R_OK) { n->piece_n = 0; n->fails = 0; return; }
+    if (!c) { n->piece_n = 0; return; }                                 /* gone meanwhile */
+    if (++n->piece_tries < 2) return;                                   /* the piece goes again */
+    n->piece_n = 0;
+    queue_drop(n, c->rport);
+    n->send_errors++;
+    c->closing = true;
+}
+
+/* A client's AT+CIPSTOP ended. A timeout, or an ERROR with no other server to try, is a failure
+ * (a timeout is counted by done); after two the stop is given up. */
+static void stop_done(net_t *n, int r)
+{
+    int i = stop_find(n, n->cmd_rport);
+    if (i < 0) return;                                                  /* CLOSED came meanwhile */
+    if (r == R_OK) { stop_remove(n, i); return; }
+    if (r == R_ERROR && n->stops[i].alt) { n->stops[i].id = n->stops[i].alt; n->stops[i].alt = 0; return; }
+    if (r == R_ERROR) n->cmd_errors++;
+    if (++n->stops[i].tries >= 2) stop_remove(n, i);
+}
+
 /* The command in flight has ended. */
 static void done(net_t *n, int r)
 {
     uint8_t c = n->cmd;
     bool ok = r == R_OK || (r == R_ERROR && n->err_ok);
     n->cmd = C_NONE;
-    if (c == C_SEND) {
-        if (r == R_OK) { n->piece_n = 0; n->fails = 0; }
-        else if (!client(n, n->piece_rport)) n->piece_n = 0;           /* gone meanwhile */
-        else if (++n->piece_tries >= 2) {                              /* failed twice */
-            n->piece_n = 0;
-            queue_drop(n, n->piece_rport);
-            n->send_errors++;
-        }
-        return;
-    }
-    n->settle = n->settle_after;
+    n->settle = n->settle_after || r == R_TIMEOUT;     /* after a timeout its late answer is let in first */
+    n->owed = r == R_TIMEOUT;
+    if (c == C_SEND) { sent(n, r); return; }
     if (ok) n->fails = 0;
     else {
         n->cmd_errors++;
@@ -281,10 +315,10 @@ static void done(net_t *n, int r)
         if (ok) { n->step = J_POLL; n->t_poll = n->now - JOIN_POLL_MS; }   /* poll at once */
         break;
     case C_WJAPS:
-        if (ok && n->got && n->state == NET_JOINING) n->step = J_IP;
+        if (ok && n->got && n->state == NET_JOINING) { n->step = J_IP; n->t_poll = n->now - JOIN_POLL_MS; }
         break;
-    case C_WJAPIP:
-        if (ok && n->state == NET_JOINING) n->step = J_RSSI;
+    case C_WJAPIP:                    /* 0.0.0.0: DHCP isn't done yet, ask again */
+        if (ok && n->ip && n->state == NET_JOINING) n->step = J_RSSI;
         break;
     case C_RSSI:
         if (ok && n->state == NET_JOINING && n->step == J_RSSI) {
@@ -303,13 +337,9 @@ static void done(net_t *n, int r)
     case C_STOPSRV:
         if (n->state == NET_SERVERS) n->step--;
         break;
-    case C_STOPCLI: {
-        int i = stop_find(n, n->cmd_rport);
-        if (i < 0 || r == R_TIMEOUT) break;
-        if (r == R_ERROR && n->stops[i].alt) { n->stops[i].id = n->stops[i].alt; n->stops[i].alt = 0; }
-        else stop_remove(n, i);
+    case C_STOPCLI:
+        stop_done(n, r);
         break;
-    }
     default:
         break;
     }
@@ -318,16 +348,14 @@ static void done(net_t *n, int r)
 /* PROBING or settling: called while the probe is in flight. */
 static void probe_tick(net_t *n)
 {
-    if (n->probe_ok) {
-        if (n->answers < n->probes && n->now - n->t_ok < PROBE_MS) return;
-        n->cmd = C_NONE;
-        n->fails = 0;
+    if (n->probe_ok) {                 /* the module answers; not a command succeeding (fails stays) */
+        if (n->answers < n->probes + n->owed && n->now - n->t_ok < PROBE_MS) return;
+        n->cmd = C_NONE; n->settle = false; n->owed = 0;
         if (n->state == NET_PROBING) { n->state = NET_SETUP; n->step = S_UART; }
-        else n->settle = false;
         return;
     }
     if (n->state != NET_PROBING && n->now - n->t_cmd >= SETTLE_MS) {
-        n->cmd = C_NONE; n->settle = false;
+        n->cmd = C_NONE; n->settle = false; n->owed = 0;
         n->cmd_errors++;
         if (++n->fails >= FAILS_MAX) module_off(n, true);
         return;
@@ -366,11 +394,12 @@ static void join_next(net_t *n)
     switch (n->step) {
     case J_WJAP: command(n, C_WJAP, "AT+WJAP=%s,%s", n->ssid, n->pass); break;
     case J_POLL:
+    case J_IP:
         if (n->now - n->t_poll < JOIN_POLL_MS) break;
         n->t_poll = n->now;
-        command(n, C_WJAPS, "AT+WJAPS");
+        if (n->step == J_POLL) command(n, C_WJAPS, "AT+WJAPS");
+        else command(n, C_WJAPIP, "AT+WJAPIP?");
         break;
-    case J_IP:   command(n, C_WJAPIP, "AT+WJAPIP?"); break;
     case J_RSSI: command(n, C_RSSI, "AT+WJAP?"); break;
     }
 }
@@ -389,10 +418,13 @@ static void send_piece(net_t *n)
     command(n, C_SEND, "AT+CIPSEND=%u,%u,%u", (unsigned)n->piece_id, (unsigned)n->piece_rport, (unsigned)n->piece_n);
 }
 
+/* Can the UART take an AT+CIPSEND line and its payload of len bytes now? */
+static bool uart_room(net_t *n, size_t len) { return n->io.room(n->io.ctx) >= len + LINE_ROOM; }
+
 static void up_next(net_t *n)
 {
     if (n->now - n->t_up >= BACKOFF_RESET_MS) n->backoff_ms = OFF_MS;
-    if (n->piece_n) { send_piece(n); return; }                          /* a retry */
+    if (n->piece_n) { if (uart_room(n, n->piece_n)) send_piece(n); return; }   /* a retry */
     if (n->nstops) {
         n->cmd_rport = n->stops[0].rport;
         command(n, C_STOPCLI, "AT+CIPSTOP=%u,%u", (unsigned)n->stops[0].id, (unsigned)n->stops[0].rport);
@@ -401,24 +433,24 @@ static void up_next(net_t *n)
         command(n, C_RSSI, "AT+WJAP?");
     } else if (n->now - n->t_rx >= IDLE_MS) {
         command(n, C_KEEPALIVE, "AT");
-    } else if (n->qn) {
+    } else if (n->qn && uart_room(n, get16(n->q + 2) < NET_PIECE ? get16(n->q + 2) : NET_PIECE)) {
         piece_take(n);
         send_piece(n);
     }
 }
 
-/* Clients: CONNECTED overdue, and net_close'd ones whose data has all gone. */
+/* Clients: CONNECTED or the kind overdue; closing ones whose data has all gone move to the stop
+ * list (and leave the table) when it has room. */
 static void clients_tick(net_t *n)
 {
     for (int i = 0; i < NET_CLIENTS; i++) {
         struct net_client *c = &n->cl[i];
         if (!c->used) continue;
-        if (!c->connected && n->now - c->t_new >= EARLY_MS) { drop(n, c); continue; }
+        if (!c->closing && (!c->connected || c->kind == NET_KIND_UNKNOWN) &&
+            n->now - c->t_wait >= (c->connected ? KIND_MS : EARLY_MS)) drop(n, c);
         if (c->closing && !queued(n, c->rport) && !(n->piece_n && n->piece_rport == c->rport) &&
-            n->nstops < NET_CLIENTS) {
-            stop_add(n, c->rport, c->kind);
+            stop_add(n, c->rport, c->kind))
             client_free(n, c);
-        }
     }
 }
 
@@ -488,38 +520,54 @@ static void deliver(net_t *n, struct net_client *c)
     n->io.data(n->io.ctx, c->kind, c->rport, c->ip, c->early, len);
 }
 
+/* The kind from the first 4 bytes of the client's stream (held bytes, then d): false if those
+ * aren't Modbus TCP or HTTP. */
+static bool classify(struct net_client *c, const uint8_t *d, size_t len)
+{
+    uint8_t h[4];
+    size_t k = 0;
+    for (size_t i = 0; i < c->early_n && k < 4; i++) h[k++] = c->early[i];
+    for (size_t i = 0; i < len && k < 4; i++) h[k++] = d[i];
+    if (k < 4) return true;                                             /* not yet */
+    if (!h[2] && !h[3]) c->kind = NET_KIND_MODBUS;                      /* protocol id 0 */
+    else if (h[0] >= 'A' && h[0] <= 'Z') c->kind = NET_KIND_HTTP;
+    else return false;
+    return true;
+}
+
 static void data_in(net_t *n, uint16_t rport, const uint8_t *d, size_t len)
 {
     if (stop_find(n, rport) >= 0) return;              /* being closed */
     struct net_client *c = client(n, rport);
-    if (!c && !(c = client_new(n, rport))) { n->dropped++; stop_add(n, rport, NET_KIND_UNKNOWN); return; }
-    if (c->closing) return;                            /* its owner is done with it */
-    if (c->kind != NET_KIND_UNKNOWN && c->connected) { n->io.data(n->io.ctx, c->kind, rport, c->ip, d, len); return; }
+    if (!c && !(c = client_new(n, rport))) { refuse(n, rport); return; }
+    if (c->closing) return;                            /* its owner (or net) is done with it */
+    if (c->kind == NET_KIND_UNKNOWN && !classify(c, d, len)) { drop(n, c); return; }
+    if (c->kind != NET_KIND_UNKNOWN && c->connected) { /* held bytes first, then this piece whole */
+        deliver(n, c);
+        n->io.data(n->io.ctx, c->kind, rport, c->ip, d, len);
+        return;
+    }
     if (len > (size_t)(NET_EARLY - c->early_n)) { drop(n, c); return; }
     memcpy(c->early + c->early_n, d, len);
     c->early_n = (uint16_t)(c->early_n + len);
-    if (c->kind == NET_KIND_UNKNOWN && c->early_n >= 4) {
-        if (!c->early[2] && !c->early[3]) c->kind = NET_KIND_MODBUS;           /* protocol id 0 */
-        else if (c->early[0] >= 'A' && c->early[0] <= 'Z') c->kind = NET_KIND_HTTP;
-        else { drop(n, c); return; }
-    }
-    deliver(n, c);
 }
 
 static void connected_in(net_t *n, uint32_t ip, uint16_t rport)
 {
     if (stop_find(n, rport) >= 0) return;
     struct net_client *c = client(n, rport);
-    if (!c && !(c = client_new(n, rport))) { n->dropped++; stop_add(n, rport, NET_KIND_UNKNOWN); return; }
+    if (!c && !(c = client_new(n, rport))) { refuse(n, rport); return; }
+    if (c->closing) return;
     c->ip = ip;
     c->connected = true;
+    c->t_wait = n->now;
     deliver(n, c);
 }
 
 static void closed_in(net_t *n, uint16_t rport)
 {
     int i = stop_find(n, rport);
-    if (i >= 0 && !(n->cmd == C_STOPCLI && n->cmd_rport == rport)) stop_remove(n, i);
+    if (i >= 0) stop_remove(n, i);
     struct net_client *c = client(n, rport);
     if (c) client_free(n, c);
 }
@@ -536,7 +584,7 @@ static void on_event(void *ctx, const at_event_t *e)
         if (n->cmd == C_SEND && !n->prompted && n->result == R_NONE) {
             n->prompted = true;
             n->t_cmd = n->now;
-            n->io.write(n->io.ctx, n->piece, n->piece_n);
+            n->payload_due = !n->io.write(n->io.ctx, n->piece, n->piece_n);   /* net_poll tries again */
         }
         break;
     case AT_DATA:      if (clients_on) data_in(n, e->rport, e->data, e->len); break;
@@ -578,7 +626,8 @@ void net_configure(net_t *n, const char *ssid, const char *pass, uint16_t mb_por
 void net_start(net_t *n, uint32_t now_ms)
 {
     n->now = now_ms;
-    n->cmd = C_NONE; n->settle = false; n->fails = 0; n->piece_n = 0; n->changed = false;
+    n->cmd = C_NONE; n->settle = false; n->owed = 0; n->fails = 0; n->piece_n = 0;
+    n->payload_due = false; n->changed = false;
     clients_clear(n);
     at_rx_init(&n->rx);
     power_on(n);
@@ -610,6 +659,11 @@ void net_poll(net_t *n, uint32_t now_ms)
         n->state = NET_PROBING;
         n->probe_fails = 0;
         probe_start(n);
+        return;
+    }
+    if (n->payload_due) {             /* the module waits for these bytes: nothing else may go */
+        if (n->io.write(n->io.ctx, n->piece, n->piece_n)) { n->payload_due = false; n->t_cmd = now_ms; }
+        else if (now_ms - n->t_cmd >= PAYLOAD_MS) module_off(n, true);
         return;
     }
     if (n->cmd == C_PROBE) probe_tick(n);
