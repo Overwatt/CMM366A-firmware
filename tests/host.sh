@@ -1,0 +1,17 @@
+#!/bin/sh
+# Every host test: built with the address and undefined-behaviour checks, run, stop at the first failure.
+#   tests/host.sh            (CC=gcc tests/host.sh to use another compiler)
+cd "$(dirname "$0")/.." || exit 1
+CC=${CC:-cc}
+O=${TMPDIR:-/tmp}/cmmhost; mkdir -p "$O"
+SAN="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra"
+fail=0
+t() {   # name, then flags and sources
+  n=$1; shift
+  if ! $CC $SAN "$@" -o "$O/$n" 2> "$O/$n.build"; then echo "$n: BUILD FAILED"; cat "$O/$n.build"; fail=1; return; fi
+  if out=$(ASAN_OPTIONS=detect_leaks=0 "$O/$n" 2>&1); then echo "$n: $(echo "$out" | tail -1)"; else echo "$n: FAILED"; echo "$out" | tail -20; fail=1; fi
+}
+t modbus -Isrc/lib tests/test_modbus.c src/lib/modbus.c
+t acl    -Isrc/lib tests/test_acl.c src/lib/acl.c src/lib/ip4.c
+t sha256 -Isrc/lib tests/test_sha256.c src/lib/sha256.c
+exit $fail
