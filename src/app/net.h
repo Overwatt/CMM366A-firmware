@@ -86,14 +86,17 @@ struct net {
     /* the one command or send in flight */
     uint8_t  cmd;                /* what (net.c's C_ codes); 0 = none */
     uint8_t  result;             /* its OK or ERROR, taken in by net_rx, acted on by net_poll */
-    uint8_t  fails;              /* commands failed in a row */
+    uint8_t  fails;              /* commands answered ERROR in a row (not an accepted ERROR) */
     bool     got;                /* the reply line wanted came */
     bool     prompted;           /* a send's '>' came */
     bool     payload_due;        /* ... but its bytes were refused: nothing else goes until they do */
+    bool     room_wait;          /* a send waits for UART room, since t_room */
+    uint32_t t_room;
     bool     settle_after;       /* this command can stall the module: probe after it */
     bool     err_ok;             /* an ERROR is an answer, not a failure (CIPSTOP, MQTTAUTOSTART) */
     bool     settle;             /* probe with AT before the next command */
-    uint8_t  owed;               /* 1: the last command timed out, its answer may still come */
+    bool     quiet;              /* ... and send it no sooner than QUIET_MS after t_quiet */
+    uint32_t t_quiet;            /* when the last command that can stall the module was answered */
     uint32_t t_cmd, cmd_ms;
     uint8_t  probes, answers;    /* AT probes sent and answered (OK or ERROR) */
     bool     probe_ok;
