@@ -616,8 +616,8 @@ bool gateway_alarm(void);                                  /* the last 3 request
   `turn_us = rs485_turn_ms * 1000`.
 - **Settings in main:**
   - At boot, read both EEPROM slots with `cfg_pick`.
-  - The first time the old layout is present (no valid slot and bytes 0xC00-0xC04 are
-    `55 AA FF 55 AA`), erase the whole chip to 0xFF.
+  - The first time the old layout is present (no valid slot and bytes 0x001-0x005 are
+    `55 AA FF 55 AA`; absolute addresses, see NOTES.md), erase the whole chip to 0xFF.
   - Save = `cfg_encode` into the other slot with seq+1, `eeprom_write`, read back and compare.
 - Console commands:
   - `show`;

@@ -75,3 +75,27 @@ target_link_options(bringup.elf PRIVATE
 add_custom_command(TARGET bringup.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary bringup.elf bringup.bin
     COMMAND ${CMAKE_SIZE} bringup.elf)
+
+# ---------------------------------------------------------------------------
+# cmm366a: the firmware (Modbus TCP gateway, settings page, console).
+# src/lib and src/app are plain C (tested on the host by tests/host.sh); src/hw is the board.
+# ---------------------------------------------------------------------------
+file(GLOB FW_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/src/lib/*.c
+    ${CMAKE_SOURCE_DIR}/src/app/*.c
+    ${CMAKE_SOURCE_DIR}/src/hw/*.c)
+add_executable(cmm366a.elf
+    ${FW_SOURCES}
+    ${TUSB_SOURCES}
+    ${SYSTEM_C}
+    ${STARTUP_S})
+target_include_directories(cmm366a.elf PRIVATE
+    src/hw src/app src/lib ${CMAKE_BINARY_DIR}/gen ${CMSIS_CORE_INC} ${CMSIS_DEV_INC} ${TUSB})
+target_compile_definitions(cmm366a.elf PRIVATE STM32F205xx CFG_TUSB_MCU=OPT_MCU_STM32F2)
+target_compile_options(cmm366a.elf PRIVATE -Os -g -Wall -Wextra)
+target_link_options(cmm366a.elf PRIVATE
+    -T${CMAKE_SOURCE_DIR}/linker/stm32f205re.ld
+    -Wl,-Map=${CMAKE_BINARY_DIR}/cmm366a.map -Wl,--gc-sections)
+add_custom_command(TARGET cmm366a.elf POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary cmm366a.elf cmm366a.bin
+    COMMAND ${CMAKE_SIZE} cmm366a.elf)

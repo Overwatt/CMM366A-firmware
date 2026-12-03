@@ -1,0 +1,33 @@
+/* board.h — the CMM366A-WiFi board: clocks, time, pins, LEDs, module power, watchdog, and the
+ * restart into the ROM bootloader (USB DFU). Pin facts are in NOTES.md ("Pin map").
+ *
+ * Never driven here: PC0 (the relay) stays an input. PC8 (USB host 5 V, low = on) is driven
+ * high, off. */
+#ifndef BOARD_H
+#define BOARD_H
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BOARD_PCLK1 30000000u            /* APB1: USART2 */
+#define BOARD_PCLK2 60000000u            /* APB2: USART6 */
+
+void     board_init(void);                /* call first: clocks, SysTick, GPIO */
+uint32_t board_ms(void);                  /* since start, wraps after 49 days */
+uint32_t board_us(void);                  /* free-running microseconds (wraps after 71 min) */
+bool     board_hse_ok(void);              /* the 8 MHz crystal started */
+
+enum { LED_ALARM, LED_WIFI, LED_LINK, LED_RS232, LED_COUNT };
+void board_led(int led, bool on);
+
+void board_module_power(bool on);         /* PB0: the WiFi module's supply */
+void board_rs485_transmit(bool on);       /* PB12: low = transmit (used by uart.c) */
+
+void board_watchdog_start(void);          /* independent watchdog, about 2 s */
+void board_watchdog_feed(void);
+
+void board_dfu(void);                     /* restart into the ROM bootloader; doesn't return */
+void board_reset(void);                   /* doesn't return */
+/* Call at the very top of main(), before anything else: completes a board_dfu() request. */
+void board_early(void);
+
+#endif
