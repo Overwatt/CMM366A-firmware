@@ -126,6 +126,11 @@ Pull test with the board on USB only, the WiFi module off and nothing on the por
 - **held low:** PA2 PA3 PB0 PB2 PB13 PB14 PB15 PC0 PC5 PD2
 - **open:** PA0 PA1 PA4 PA5 PA8 PB1 PB7 PC1 PC2 PC3 PC9 PC13
 
+The LED search (2026-12-03, the user watching the panel): the first sweep (2026-12-02) had missed
+PC10, PC11 and PC12. No LED is on the open pins or on PA13/PA14/PC14/PC15 (all 16 driven low,
+then high: nothing), nor on PB2 or PC5 driven high, nor on PA6 PA7 PB6 PC4 PB10 PB12 PC6 PB8 PB9
+driven low.
+
 | Pin | Function | How sure |
 |---|---|---|
 | PA11/PA12 | USB device port (type B), OTG FS | certain (ROM DFU and our CDC run on it) |
@@ -133,20 +138,22 @@ Pull test with the board on USB only, the WiFi module off and nothing on the por
 | **PB0** | **WiFi module power or enable, active high** (held low by a pull-down) | certain: AT answers only while PB0=1 |
 | **PA2/PA3** | **USART2 TX/RX to the EMC3290**, 115200 8N1, echo on | certain: `AT` → `OK` |
 | **PC0** | **relay**, active high (held low) | certain: clicks on and off with PC0, confirmed by the user |
-| **PA15** | **POWER/ALARM LED**, active low (colour still to note) | certain: the sweep plus a named re-run |
+| **PA15** | **POWER/ALARM LED, red half (alarm)**, active low | certain: the sweep, a named re-run, and the user saw red (2026-12-03) |
+| **PC10** | **POWER/ALARM LED, green half (power)**, active low | certain: driven alone, the user saw green (2026-12-03) |
+| **PC11** | **RS485 LED**, active low | certain: driven alone (2026-12-03) |
+| **PC12** | **USB LED** (the USB host port's), active low | certain: driven alone (2026-12-03) |
 | **PB3** | **WIFI LED**, active low | certain: the sweep plus a named re-run |
 | **PB4** | **LINK LED**, active low | certain: the sweep plus a named re-run |
 | **PB5** | **RS232 LED**, active low | certain: the sweep plus a named re-run |
 | **PC8** | **green LED in a corner of the board** (not on the panel list), active low | certain: the sweep plus a named re-run |
 | **PC8** | **USB host port (type A) 5 V switch, active low; the green LED in the corner shows it** (stock kept it on) | certain: with PC8=0, PB13 (OTG HS VBUS) goes high and PB14/PB15 stop being held low |
 | **PD2** | **the one button (lamp test / factory reset), active high, pulled down; very likely the same net as BOOT0** | certain for PD2: `watch` shows every press; BOOT0 sharing inferred (hold it at reset → ROM bootloader) |
-| ? | RS485 and USB LEDs | not found among the held-high pins driven low, nor PC5 and the open pins driven high. Next: PA13/PA14 (SWD, maybe taken over by stock), PC14/PC15, PD2 |
 | **PC6/PC7** | **RS485 port: USART6 TX/RX** | certain: the Mac's USB-RS485 adapter ↔ the board both ways; Modbus RTU reads round-trip at 9600 with good CRCs, up to 255-byte replies |
 | **PB12** | **RS485 direction, active low: low = transmit** (idles high on a pull-up = receive). The receiver is off while transmitting, so there is no echo | certain: the Mac gets the board's lines only while PB12 is low; PC5 and 30 other pins at either level do nothing |
 | PB13-PB15 | USB host port (type A) on OTG HS with its FS PHY: VBUS, DM, DP | likely: PB13 follows the PC8 5 V switch |
-| PA9/PA10 | OTG FS VBUS sense / ID | guess (held high with USB plugged in) |
+| PA9/PA10 | OTG FS VBUS sense / ID, or USART1 (see the UART row) | guess (held high with USB plugged in) |
 | PB2 | BOOT1 (pulled down) | likely |
-| PB10/PB11, PC10/PC11 | the other two UARTs: RS232 and LINK | guess from the idle-high pairs; which is which not known. (PD2 is the button, so UART5 is not one of them; PC12 is still unexplained) |
+| PB10/PB11, PA9/PA10? | the other two UARTs: RS232 and LINK | guess. PC10/PC11 turned out to be LEDs, so USART3 (PB10/PB11) is the likely one; for the other, USART1 on PA9/PA10 (idle high, like a transceiver's) or on PB6/PB7. Which is which not known |
 | **PB8/PB9** | **I2C (SCL/SDA) to an EEPROM at 0x50** (24Cxx); no RTC chip on the bus, so the clock is the STM32's own RTC on the CR2032 | certain for the ACK at 0x50 |
 | PA5/PA6/PA7 | no SPI flash answered the JEDEC ID (CS tried: PA4, PC4, PB6, PA8, PC9) | tested |
 
