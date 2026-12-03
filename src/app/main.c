@@ -80,6 +80,7 @@ static size_t io_write(void *ctx, const uint8_t *d, size_t n) {
     if (k) trace_add(1, d, k);
     return k;
 }
+static size_t io_room(void *ctx) { (void)ctx; return mod_uart_room(); }
 static void io_power(void *ctx, bool on) { (void)ctx; board_module_power(on); }
 static void io_baud(void *ctx, uint32_t baud) { (void)ctx; mod_uart_baud(baud); }
 static void io_data(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8_t *d, size_t n) {
@@ -344,7 +345,7 @@ int main(void) {
     origin = settings_load(&cfg);
     mod_uart_init(cfg.module_baud);
     gateway_init(&net, &cfg);              /* also opens the RS485 line */
-    static const net_io_t io = {io_write, io_power, io_baud, io_data, io_closed, NULL};
+    static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, NULL};
     net_init(&net, &io);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
     net_start(&net, board_ms());

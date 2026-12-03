@@ -17,6 +17,10 @@
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
+/* Send-queue room the page leaves for Modbus replies: 4 clients' replies of up to 260 bytes,
+ * with net's record headers. Without it the page fills the queue and the gateway, finding no
+ * room for a reply, closes its client. */
+#define RESERVE     1280
 
 static net_t *w_net;
 static cfg_t *w_cfg;
@@ -249,7 +253,7 @@ void web_poll(uint32_t now_ms) {
                 if (now_ms - wc[i].since > IDLE_MS) { net_close(w_net, wc[i].rport); wc[i].answered = true; }
                 continue;
             }
-            if (net_room(w_net) < REPLY_MAX) continue;        /* wait for room, so no reply is half built */
+            if (net_room(w_net) < REPLY_MAX + RESERVE) continue;   /* wait for room, so no reply is half built */
             size_t len = http_respond(&app, &wc[i].req, out, sizeof out, &wc[i].body, &wc[i].body_len);
             memset(&wc[i].req.buf, 0, sizeof wc[i].req.buf);   /* the request may hold a password */
             wc[i].answered = true;
@@ -260,6 +264,7 @@ void web_poll(uint32_t now_ms) {
         }
         if (wc[i].body && wc[i].off < wc[i].body_len) {         /* the page, as room allows */
             size_t room = net_room(w_net), k = wc[i].body_len - wc[i].off;
+            room = room > RESERVE ? room - RESERVE : 0;
             if (room < 512 && room < k) continue;
             if (k > room) k = room;
             if (net_send(w_net, wc[i].rport, wc[i].body + wc[i].off, k)) wc[i].off += k;
