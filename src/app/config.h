@@ -7,11 +7,15 @@
 #include <stddef.h>
 #include "acl.h"
 
-#define CFG_SSID_MAX   32
-#define CFG_PASS_MAX   64
-#define CFG_SLOT_SIZE  1024
-#define CFG_MAGIC      0x434D4D31u      /* "CMM1" */
-#define CFG_VERSION    1
+#define CFG_SSID_MAX      32
+#define CFG_PASS_MAX      64
+#define CFG_HOST_MAX      64
+#define CFG_USER_MAX      64
+#define CFG_MQTT_PASS_MAX 64
+#define CFG_PREFIX_MAX    32
+#define CFG_SLOT_SIZE     1024
+#define CFG_MAGIC         0x434D4D31u      /* "CMM1" */
+#define CFG_VERSION       2                /* written; version 1 slots (project 1) are read too */
 enum { CFG_8N1, CFG_8E1, CFG_8O1, CFG_8N2 };
 typedef struct {
     char     wifi_ssid[CFG_SSID_MAX + 1];
@@ -26,15 +30,23 @@ typedef struct {
     uint16_t mbtcp_port;            /* 1..65535, default 502 */
     uint16_t http_port;             /* 1..65535, default 80, != mbtcp_port */
     uint32_t module_baud;           /* 115200 or 460800 */
+    char     mqtt_host[CFG_HOST_MAX + 1];   /* letters, digits, '.', '-'; "" = MQTT and polling off */
+    uint16_t mqtt_port;                     /* 1..65535, default 1883 */
+    char     mqtt_user[CFG_USER_MAX + 1];   /* printable ASCII; "" = no login */
+    char     mqtt_pass[CFG_MQTT_PASS_MAX + 1]; /* printable ASCII; never shown */
+    char     mqtt_prefix[CFG_PREFIX_MAX + 1];  /* Home Assistant's discovery prefix, default "homeassistant" */
+    uint16_t poll_s;                        /* 1..3600, default 5 */
+    uint8_t  poll_unit;                     /* the controller's Modbus address, 1..247, default 1 */
 } cfg_t;
 void     cfg_defaults(cfg_t *c);    /* empty WiFi, no web password, empty writers, 9600 8N1,
-                                       1000 ms, 0 ms, 502, 80, 115200 */
+                                       1000 ms, 0 ms, 502, 80, 115200; MQTT off, 1883, homeassistant, 5 s, unit 1 */
 bool     cfg_valid(const cfg_t *c);
 uint32_t cfg_crc32(const void *d, size_t n);   /* IEEE 802.3 (zlib's crc32) */
 /* Slot: magic u32, version u16, length u16, seq u32, payload, crc32 u32 over everything before
  * it. Little-endian, field by field (never memcpy of the struct). Unused bytes 0xFF. */
 void     cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE]);
-bool     cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq); /* also cfg_valid */
+bool     cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq); /* also cfg_valid;
+                                       version 1 (project 1) or 2; a version 1 slot gets the MQTT defaults */
 /* Both slots as read: 0 or 1 for the one used (higher seq wins; a seq wrap is fine with
  * serial-number arithmetic), -1 if neither is valid (then *c = defaults, *seq = 0). */
 int      cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq);
@@ -43,12 +55,13 @@ int      cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE]
 int      cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next);
 /* Named settings for console and web: "writers", "rs485_baud", "rs485_format" (8N1 8E1 8O1
  * 8N2), "rs485_timeout_ms", "rs485_turn_ms", "mbtcp_port", "http_port", "module_baud",
- * "wifi_ssid", "wifi_pass". writers text: comma-separated addresses or a.b.c.d/nn subnets,
+ * "wifi_ssid", "wifi_pass", "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass",
+ * "mqtt_prefix", "poll_s", "poll_unit". writers text: comma-separated addresses or a.b.c.d/nn subnets,
  * e.g. "192.0.2.10, 192.0.2.0/24"; "" or "none" clears. On error *c is unchanged and err
  * says why. */
 bool     cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t errlen);
-/* One "name value" line per setting for display, never wifi_pass or the web hash
- * (wifi_pass shows as "set" or "not set"; the web password likewise as "web_password"). */
+/* One "name value" line per setting for display, never wifi_pass, mqtt_pass or the web hash
+ * (the passwords show as "set" or "not set"; the web password likewise as "web_password"). */
 void     cfg_show(const cfg_t *c, void (*line)(void *ctx, const char *text), void *ctx);
 /* writers as text: "192.0.2.10, 192.0.2.0/24" (no role words), or "" when empty. */
 void     cfg_writers_text(const cfg_t *c, char out[ACL_TEXT]);

@@ -4,9 +4,11 @@
 #include <string.h>
 #include "wipe.h"
 
-#define PAYLOAD_LEN (33 + 65 + 16 + 32 + 4 + ACL_MAX * 6 + 4 + 1 + 2 + 2 + 2 + 2 + 4)
+#define PAYLOAD_V1  (33 + 65 + 16 + 32 + 4 + ACL_MAX * 6 + 4 + 1 + 2 + 2 + 2 + 2 + 4)
+#define PAYLOAD_V2  (PAYLOAD_V1 + 65 + 2 + 65 + 65 + 33 + 2 + 1)
 #define HDR_LEN     12
-#define BODY_LEN    (HDR_LEN + PAYLOAD_LEN)
+_Static_assert(PAYLOAD_V1 == 215, "project 1's slots");
+_Static_assert(HDR_LEN + PAYLOAD_V2 + 4 <= CFG_SLOT_SIZE, "a version 2 slot fits");
 
 static const uint32_t bauds[] = { 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
 static const char *const formats[] = { "8N1", "8E1", "8O1", "8N2" };
@@ -17,6 +19,9 @@ void cfg_defaults(cfg_t *c)
     c->rs485_baud = 9600; c->rs485_format = CFG_8N1;
     c->rs485_timeout_ms = 1000; c->rs485_turn_ms = 0;
     c->mbtcp_port = 502; c->http_port = 80; c->module_baud = 115200;
+    c->mqtt_port = 1883;
+    strcpy(c->mqtt_prefix, "homeassistant");
+    c->poll_s = 5; c->poll_unit = 1;
 }
 
 /* NUL within the array, printable ASCII, no commas (the module's AT commands are comma-separated). */
@@ -37,6 +42,41 @@ static bool pass_ok(const char *s, size_t cap)
     return n == 0 || n >= 8;
 }
 
+static bool alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+
+/* A host name or IPv4 address as the module's AT+CIPSTART takes it: no commas, no spaces. */
+static bool host_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (n > CFG_HOST_MAX) return false;
+    for (size_t i = 0; i < n; i++) if (!alnum(s[i]) && s[i] != '.' && s[i] != '-') return false;
+    return true;
+}
+
+/* A login field: printable ASCII (it travels inside the MQTT packet, never in an AT command). */
+static bool login_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (n > CFG_USER_MAX) return false;
+    for (size_t i = 0; i < n; i++) if (s[i] < 0x20 || s[i] > 0x7E) return false;
+    return true;
+}
+
+/* An MQTT topic prefix: no wildcards, no empty levels. */
+static bool prefix_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 1 || n > CFG_PREFIX_MAX || s[0] == '/' || s[n - 1] == '/' || strstr(s, "//")) return false;
+    for (size_t i = 0; i < n; i++) if (!alnum(s[i]) && s[i] != '_' && s[i] != '-' && s[i] != '/') return false;
+    return true;
+}
+
+/* A text field read from a slot: its NUL within the array, then ok(). */
+static bool field_ok(const char *s, size_t cap, bool (*ok)(const char *))
+{
+    return memchr(s, 0, cap) && ok(s);
+}
+
 bool cfg_valid(const cfg_t *c)
 {
     if (!str_ok(c->wifi_ssid, sizeof c->wifi_ssid, 0, CFG_SSID_MAX)) return false;
@@ -48,7 +88,11 @@ bool cfg_valid(const cfg_t *c)
     if (!b || c->rs485_format > CFG_8N2) return false;
     if (c->rs485_timeout_ms < 50 || c->rs485_timeout_ms > 5000 || c->rs485_turn_ms > 1000) return false;
     if (c->mbtcp_port == 0 || c->http_port == 0 || c->mbtcp_port == c->http_port) return false;
-    return c->module_baud == 115200 || c->module_baud == 460800;
+    if (c->module_baud != 115200 && c->module_baud != 460800) return false;
+    if (!field_ok(c->mqtt_host, sizeof c->mqtt_host, host_ok) || c->mqtt_port == 0) return false;
+    if (!field_ok(c->mqtt_user, sizeof c->mqtt_user, login_ok) || !field_ok(c->mqtt_pass, sizeof c->mqtt_pass, login_ok)) return false;
+    if (!field_ok(c->mqtt_prefix, sizeof c->mqtt_prefix, prefix_ok)) return false;
+    return c->poll_s >= 1 && c->poll_s <= 3600 && c->poll_unit >= 1 && c->poll_unit <= 247;
 }
 
 uint32_t cfg_crc32(const void *d, size_t n)
@@ -84,7 +128,7 @@ void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
 {
     memset(out, 0xFF, CFG_SLOT_SIZE);
     uint8_t *p = out;
-    p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_LEN); p = put_u32(p, seq);
+    p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_V2); p = put_u32(p, seq);
     p = put_str(p, c->wifi_ssid, sizeof c->wifi_ssid);
     p = put_str(p, c->wifi_pass, sizeof c->wifi_pass);
     p = put_bytes(p, c->web_salt, sizeof c->web_salt);
@@ -97,18 +141,25 @@ void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
     p = put_u16(p, c->rs485_timeout_ms); p = put_u16(p, c->rs485_turn_ms);
     p = put_u16(p, c->mbtcp_port); p = put_u16(p, c->http_port);
     p = put_u32(p, c->module_baud);
-    put_u32(p, cfg_crc32(out, BODY_LEN));
+    p = put_str(p, c->mqtt_host, sizeof c->mqtt_host); p = put_u16(p, c->mqtt_port);
+    p = put_str(p, c->mqtt_user, sizeof c->mqtt_user);
+    p = put_str(p, c->mqtt_pass, sizeof c->mqtt_pass);
+    p = put_str(p, c->mqtt_prefix, sizeof c->mqtt_prefix);
+    p = put_u16(p, c->poll_s); p = put_u8(p, c->poll_unit);
+    put_u32(p, cfg_crc32(out, HDR_LEN + PAYLOAD_V2));
 }
 
 bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
 {
     const uint8_t *p = in;
-    if (get_u32(&p) != CFG_MAGIC || get_u16(&p) != CFG_VERSION || get_u16(&p) != PAYLOAD_LEN) return false;
+    if (get_u32(&p) != CFG_MAGIC) return false;
+    uint16_t ver = get_u16(&p), len = get_u16(&p);
+    if (!((ver == 1 && len == PAYLOAD_V1) || (ver == 2 && len == PAYLOAD_V2))) return false;
     uint32_t s = get_u32(&p);
-    const uint8_t *q = in + BODY_LEN;
-    if (get_u32(&q) != cfg_crc32(in, BODY_LEN)) return false;
+    const uint8_t *q = in + HDR_LEN + len;
+    if (get_u32(&q) != cfg_crc32(in, HDR_LEN + (size_t)len)) return false;
     cfg_t t;
-    memset(&t, 0, sizeof t);
+    cfg_defaults(&t);                   /* a version 1 slot leaves the MQTT settings at these */
     get_bytes(&p, t.wifi_ssid, sizeof t.wifi_ssid);
     get_bytes(&p, t.wifi_pass, sizeof t.wifi_pass);
     get_bytes(&p, t.web_salt, sizeof t.web_salt);
@@ -121,9 +172,16 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
     t.rs485_timeout_ms = get_u16(&p); t.rs485_turn_ms = get_u16(&p);
     t.mbtcp_port = get_u16(&p); t.http_port = get_u16(&p);
     t.module_baud = get_u32(&p);
+    if (ver == 2) {
+        get_bytes(&p, t.mqtt_host, sizeof t.mqtt_host); t.mqtt_port = get_u16(&p);
+        get_bytes(&p, t.mqtt_user, sizeof t.mqtt_user);
+        get_bytes(&p, t.mqtt_pass, sizeof t.mqtt_pass);
+        get_bytes(&p, t.mqtt_prefix, sizeof t.mqtt_prefix);
+        t.poll_s = get_u16(&p); t.poll_unit = get_u8(&p);
+    }
     bool ok = cfg_valid(&t);
     if (ok) { *c = t; *seq = s; }
-    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    wipe(&t, sizeof t);                 /* it held the WiFi and MQTT passwords */
     return ok;
 }
 
@@ -142,7 +200,7 @@ int cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg
     if (r == 0) { *c = ca; *seq = sa; }
     else if (r == 1) { *c = cb; *seq = sb; }
     else { cfg_defaults(c); *seq = 0; }
-    wipe(&ca, sizeof ca);               /* they held the WiFi password */
+    wipe(&ca, sizeof ca);               /* they held the WiFi and MQTT passwords */
     wipe(&cb, sizeof cb);
     return r;
 }
@@ -152,7 +210,7 @@ int cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE]
 {
     cfg_t t; uint32_t sa = 0, sb = 0;
     bool va = cfg_decode(a, &t, &sa), vb = cfg_decode(b, &t, &sb);
-    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    wipe(&t, sizeof t);                 /* it held the WiFi and MQTT passwords */
     int r = newest(va, sa, vb, sb);
     *next = r == 0 ? sa + 1 : r == 1 ? sb + 1 : 1;
     return r == 0 ? 1 : 0;
@@ -223,6 +281,16 @@ static bool text_set(char *dst, size_t cap, const char *v, bool is_pass, char *e
     return true;
 }
 
+/* A text setting: the whole value checked, then copied with no tail of the old one. */
+static bool text_put(char *dst, size_t cap, const char *v, bool (*ok)(const char *))
+{
+    size_t n = strlen(v);
+    if (n >= cap || !ok(v)) return false;
+    memset(dst, 0, cap);
+    memcpy(dst, v, n);
+    return true;
+}
+
 /* cfg_set's work, on a copy. */
 static bool set_into(cfg_t *t, const char *name, const char *value, char *err, size_t errlen)
 {
@@ -240,6 +308,26 @@ static bool set_into(cfg_t *t, const char *name, const char *value, char *err, s
         if (!text_set(t->wifi_ssid, sizeof t->wifi_ssid, value, false, err, errlen)) return false;
     } else if (!strcmp(name, "wifi_pass")) {
         if (!text_set(t->wifi_pass, sizeof t->wifi_pass, value, true, err, errlen)) return false;
+    } else if (!strcmp(name, "mqtt_host")) {
+        if (!text_put(t->mqtt_host, sizeof t->mqtt_host, value, host_ok))
+            return fail(err, errlen, "mqtt_host: at most 64 characters: letters, digits, dots and dashes (empty turns MQTT off)");
+    } else if (!strcmp(name, "mqtt_user")) {
+        if (!text_put(t->mqtt_user, sizeof t->mqtt_user, value, login_ok))
+            return fail(err, errlen, "mqtt_user: at most 64 printable characters");
+    } else if (!strcmp(name, "mqtt_pass")) {
+        if (!text_put(t->mqtt_pass, sizeof t->mqtt_pass, value, login_ok))
+            return fail(err, errlen, "mqtt_pass: at most 64 printable characters");
+    } else if (!strcmp(name, "mqtt_prefix")) {
+        if (!text_put(t->mqtt_prefix, sizeof t->mqtt_prefix, value, prefix_ok))
+            return fail(err, errlen, "mqtt_prefix: 1 to 32 characters: letters, digits, _ - and / (not first, last or twice in a row)");
+    } else if (!strcmp(name, "mqtt_port") || !strcmp(name, "poll_s") || !strcmp(name, "poll_unit")) {
+        bool port = !strcmp(name, "mqtt_port"), ps = !strcmp(name, "poll_s");
+        uint32_t hi = port ? 65535 : ps ? 3600 : 247;
+        if (!num(value, &v) || v < 1 || v > hi)             /* checked before any narrowing */
+            return fail(err, errlen, port ? "mqtt_port: 1 to 65535" : ps ? "poll_s: 1 to 3600" : "poll_unit: 1 to 247");
+        if (port) t->mqtt_port = (uint16_t)v;
+        else if (ps) t->poll_s = (uint16_t)v;
+        else t->poll_unit = (uint8_t)v;
     } else {
         if (!strcmp(name, "rs485_baud") || !strcmp(name, "rs485_timeout_ms") || !strcmp(name, "rs485_turn_ms") ||
             !strcmp(name, "mbtcp_port") || !strcmp(name, "http_port") || !strcmp(name, "module_baud")) {
@@ -271,7 +359,7 @@ bool cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t er
     cfg_t t = *c;
     bool ok = set_into(&t, name, value, err, errlen);
     if (ok) *c = t;
-    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    wipe(&t, sizeof t);                 /* it held the WiFi and MQTT passwords */
     return ok;
 }
 
@@ -303,4 +391,11 @@ void cfg_show(const cfg_t *c, void (*line)(void *ctx, const char *text), void *c
     snprintf(b, sizeof b, "wifi_ssid %s", c->wifi_ssid); line(ctx, b);
     snprintf(b, sizeof b, "wifi_pass %s", c->wifi_pass[0] ? "set" : "not set"); line(ctx, b);
     snprintf(b, sizeof b, "web_password %s", memcmp(c->web_hash, zero, 32) ? "set" : "not set"); line(ctx, b);
+    snprintf(b, sizeof b, "mqtt_host %s", c->mqtt_host[0] ? c->mqtt_host : "none (MQTT off)"); line(ctx, b);
+    snprintf(b, sizeof b, "mqtt_port %u", c->mqtt_port); line(ctx, b);
+    snprintf(b, sizeof b, "mqtt_user %s", c->mqtt_user[0] ? c->mqtt_user : "none"); line(ctx, b);
+    snprintf(b, sizeof b, "mqtt_pass %s", c->mqtt_pass[0] ? "set" : "not set"); line(ctx, b);
+    snprintf(b, sizeof b, "mqtt_prefix %s", c->mqtt_prefix); line(ctx, b);
+    snprintf(b, sizeof b, "poll_s %u", c->poll_s); line(ctx, b);
+    snprintf(b, sizeof b, "poll_unit %u", c->poll_unit); line(ctx, b);
 }

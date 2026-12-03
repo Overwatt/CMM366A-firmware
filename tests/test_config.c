@@ -16,6 +16,11 @@ static cfg_t sample(void)
     assert(cfg_set(&c, "writers", "192.0.2.10, 198.51.100.0/24", e, sizeof e));
     c.rs485_baud = 19200; c.rs485_format = CFG_8E1; c.rs485_timeout_ms = 321; c.rs485_turn_ms = 7;
     c.mbtcp_port = 1502; c.http_port = 8080; c.module_baud = 460800;
+    assert(cfg_set(&c, "mqtt_host", "broker.example", e, sizeof e));
+    assert(cfg_set(&c, "mqtt_user", "plant user, 2", e, sizeof e));
+    assert(cfg_set(&c, "mqtt_pass", "s3cret-mqtt", e, sizeof e));
+    assert(cfg_set(&c, "mqtt_prefix", "ha/test", e, sizeof e));   /* cfg_set: no tail of "homeassistant" */
+    c.mqtt_port = 1884; c.poll_s = 10; c.poll_unit = 7;
     return c;
 }
 
@@ -26,7 +31,12 @@ static int same(const cfg_t *a, const cfg_t *b)
         a->writers.n == b->writers.n && !memcmp(a->writers.e, b->writers.e, sizeof a->writers.e) &&
         a->rs485_baud == b->rs485_baud && a->rs485_format == b->rs485_format &&
         a->rs485_timeout_ms == b->rs485_timeout_ms && a->rs485_turn_ms == b->rs485_turn_ms &&
-        a->mbtcp_port == b->mbtcp_port && a->http_port == b->http_port && a->module_baud == b->module_baud;
+        a->mbtcp_port == b->mbtcp_port && a->http_port == b->http_port && a->module_baud == b->module_baud
+        && !memcmp(a->mqtt_host, b->mqtt_host, sizeof a->mqtt_host) && a->mqtt_port == b->mqtt_port &&
+        !memcmp(a->mqtt_user, b->mqtt_user, sizeof a->mqtt_user) &&
+        !memcmp(a->mqtt_pass, b->mqtt_pass, sizeof a->mqtt_pass) &&
+        !memcmp(a->mqtt_prefix, b->mqtt_prefix, sizeof a->mqtt_prefix) &&
+        a->poll_s == b->poll_s && a->poll_unit == b->poll_unit;
 }
 
 static void test_defaults(void)
@@ -39,6 +49,8 @@ static void test_defaults(void)
     assert(c.writers.n == 0);
     assert(c.rs485_baud == 9600 && c.rs485_format == CFG_8N1 && c.rs485_timeout_ms == 1000 && c.rs485_turn_ms == 0);
     assert(c.mbtcp_port == 502 && c.http_port == 80 && c.module_baud == 115200);
+    assert(c.mqtt_host[0] == 0 && c.mqtt_port == 1883 && c.mqtt_user[0] == 0 && c.mqtt_pass[0] == 0);
+    assert(!strcmp(c.mqtt_prefix, "homeassistant") && c.poll_s == 5 && c.poll_unit == 1);
 }
 
 static void test_crc(void)
@@ -218,10 +230,145 @@ static void test_show(void)
     assert(strstr(k.all, "writers \n") || strstr(k.all, "writers none\n"));
 }
 
+static void load_hex(const char *path, uint8_t *out, size_t n)
+{
+    FILE *f = fopen(path, "r");
+    assert(f);
+    size_t k = 0;
+    int c, hi = -1;
+    while ((c = fgetc(f)) != EOF) {
+        if (c == '\n' || c == '\r') continue;
+        int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        assert(v >= 0);
+        if (hi < 0) { hi = v; continue; }
+        assert(k < n);
+        out[k++] = (uint8_t)(hi << 4 | v);
+        hi = -1;
+    }
+    fclose(f);
+    assert(k == n && hi < 0);
+}
+
+/* Header fields set by hand and the CRC made to match, so only the version/length check can
+ * refuse the slot. */
+static void reseal(uint8_t *s, uint16_t ver, uint16_t len)
+{
+    s[4] = (uint8_t)ver; s[5] = (uint8_t)(ver >> 8); s[6] = (uint8_t)len; s[7] = (uint8_t)(len >> 8);
+    uint32_t crc = cfg_crc32(s, 12u + len);
+    for (int i = 0; i < 4; i++) s[12 + len + i] = (uint8_t)(crc >> (8 * i));
+}
+
+static void test_v1(void)
+{
+    uint8_t s[CFG_SLOT_SIZE], t[CFG_SLOT_SIZE];
+    cfg_t c, d; uint32_t seq = 0, s2 = 0;
+    load_hex("tests/data/config_v1.txt", s, sizeof s);
+    assert(s[4] == 1 && s[5] == 0 && s[6] == 215 && s[7] == 0);
+    assert(cfg_decode(s, &c, &seq) && seq == 7);
+    assert(!strcmp(c.wifi_ssid, "TESTNET") && !strcmp(c.wifi_pass, "TESTKEY12"));
+    char w[ACL_TEXT];
+    cfg_writers_text(&c, w);
+    assert(!strcmp(w, "192.0.2.10, 192.0.2.0/24"));
+    assert(c.rs485_baud == 19200 && c.rs485_format == CFG_8E1 && c.rs485_timeout_ms == 500 && c.rs485_turn_ms == 2);
+    assert(c.mbtcp_port == 502 && c.http_port == 80 && c.module_baud == 460800);
+    for (int i = 0; i < 32; i++) assert(c.web_hash[i] == i + 1);
+    for (int i = 0; i < 16; i++) assert(c.web_salt[i] == 0xA0 + i);
+    /* the MQTT settings at their defaults */
+    assert(c.mqtt_host[0] == 0 && c.mqtt_port == 1883 && c.mqtt_user[0] == 0 && c.mqtt_pass[0] == 0);
+    assert(!strcmp(c.mqtt_prefix, "homeassistant") && c.poll_s == 5 && c.poll_unit == 1);
+    /* the next save writes version 2 (payload 448 = 0x1C0), which reads back the same */
+    cfg_encode(&c, 8, t);
+    assert(t[4] == 2 && t[5] == 0 && t[6] == 0xC0 && t[7] == 0x01);
+    assert(cfg_decode(t, &d, &s2) && s2 == 8 && same(&c, &d));
+    /* the newer save wins, whichever version */
+    assert(cfg_pick(s, t, &d, &s2) == 1 && s2 == 8);
+    assert(cfg_pick(t, s, &d, &s2) == 0 && s2 == 8);
+}
+
+static void test_versions(void)
+{
+    cfg_t c = sample(), d; uint32_t seq;
+    uint8_t s[CFG_SLOT_SIZE], t[CFG_SLOT_SIZE];
+    cfg_encode(&c, 3, s);
+    assert(cfg_decode(s, &d, &seq) && same(&c, &d));
+    memcpy(t, s, sizeof t); reseal(t, 2, 448); assert(cfg_decode(t, &d, &seq));   /* reseal itself is right */
+    memcpy(t, s, sizeof t); reseal(t, 1, 448); assert(!cfg_decode(t, &d, &seq));  /* v1 with v2's length */
+    memcpy(t, s, sizeof t); reseal(t, 2, 215); assert(!cfg_decode(t, &d, &seq));  /* v2 with v1's length */
+    memcpy(t, s, sizeof t); reseal(t, 3, 448); assert(!cfg_decode(t, &d, &seq));  /* a future version */
+    memcpy(t, s, sizeof t); reseal(t, 0, 448); assert(!cfg_decode(t, &d, &seq));
+}
+
+static void test_mqtt_set(void)
+{
+    cfg_t c; char e[160], h[80];
+    cfg_defaults(&c);
+    assert(cfg_set(&c, "mqtt_host", "broker.example", e, sizeof e) && !strcmp(c.mqtt_host, "broker.example"));
+    assert(cfg_set(&c, "mqtt_host", "192.0.2.5", e, sizeof e) && !strcmp(c.mqtt_host, "192.0.2.5"));
+    assert(cfg_set(&c, "mqtt_host", "mqtt-1.lan.example", e, sizeof e));
+    memset(h, 'a', 64); h[64] = 0;
+    assert(cfg_set(&c, "mqtt_host", h, e, sizeof e));
+    h[64] = 'a'; h[65] = 0;
+    assert(!cfg_set(&c, "mqtt_host", h, e, sizeof e));
+    assert(!strcmp(e, "mqtt_host: at most 64 characters: letters, digits, dots and dashes (empty turns MQTT off)"));
+    assert(!cfg_set(&c, "mqtt_host", "bad host", e, sizeof e) && !cfg_set(&c, "mqtt_host", "a,b", e, sizeof e));
+    assert(!cfg_set(&c, "mqtt_host", "a_b", e, sizeof e) && strlen(c.mqtt_host) == 64);   /* unchanged */
+    assert(cfg_set(&c, "mqtt_host", "", e, sizeof e) && c.mqtt_host[0] == 0);              /* MQTT off */
+
+    assert(cfg_set(&c, "mqtt_port", "8883", e, sizeof e) && c.mqtt_port == 8883);
+    assert(cfg_set(&c, "mqtt_port", "65535", e, sizeof e) && cfg_set(&c, "mqtt_port", "1", e, sizeof e));
+    assert(!cfg_set(&c, "mqtt_port", "0", e, sizeof e) && !strcmp(e, "mqtt_port: 1 to 65535"));
+    assert(!cfg_set(&c, "mqtt_port", "65536", e, sizeof e) && !cfg_set(&c, "mqtt_port", "x", e, sizeof e));
+    assert(c.mqtt_port == 1);
+
+    assert(cfg_set(&c, "mqtt_user", "plant user, 2", e, sizeof e) && !strcmp(c.mqtt_user, "plant user, 2"));
+    memset(h, 'u', 65); h[65] = 0;
+    assert(!cfg_set(&c, "mqtt_user", h, e, sizeof e) && !strcmp(e, "mqtt_user: at most 64 printable characters"));
+    assert(!cfg_set(&c, "mqtt_user", "tab\there", e, sizeof e));
+    assert(cfg_set(&c, "mqtt_user", "", e, sizeof e) && c.mqtt_user[0] == 0);
+
+    assert(cfg_set(&c, "mqtt_pass", "p@ss, word!", e, sizeof e) && !strcmp(c.mqtt_pass, "p@ss, word!"));
+    assert(!cfg_set(&c, "mqtt_pass", "\x7f", e, sizeof e) && !strcmp(e, "mqtt_pass: at most 64 printable characters"));
+    assert(cfg_set(&c, "mqtt_pass", "", e, sizeof e) && c.mqtt_pass[0] == 0);
+
+    static const char *const good[] = { "homeassistant", "ha/test", "a", "x-y_z/1", "abcdefghijklmnopqrstuvwxyz012345" };
+    static const char *const bad[] = { "", "/ha", "ha/", "ha//x", "ha+x", "ha#", "ha x", "h\xc3\xa9",
+                                       "abcdefghijklmnopqrstuvwxyz0123456" };
+    for (size_t i = 0; i < sizeof good / sizeof *good; i++)
+        assert(cfg_set(&c, "mqtt_prefix", good[i], e, sizeof e) && !strcmp(c.mqtt_prefix, good[i]));
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        assert(!cfg_set(&c, "mqtt_prefix", bad[i], e, sizeof e));
+        assert(!strcmp(e, "mqtt_prefix: 1 to 32 characters: letters, digits, _ - and / (not first, last or twice in a row)"));
+    }
+
+    assert(cfg_set(&c, "poll_s", "1", e, sizeof e) && cfg_set(&c, "poll_s", "3600", e, sizeof e) && c.poll_s == 3600);
+    assert(!cfg_set(&c, "poll_s", "0", e, sizeof e) && !strcmp(e, "poll_s: 1 to 3600"));
+    assert(!cfg_set(&c, "poll_s", "3601", e, sizeof e) && c.poll_s == 3600);
+    assert(cfg_set(&c, "poll_unit", "247", e, sizeof e) && c.poll_unit == 247);
+    assert(cfg_set(&c, "poll_unit", "1", e, sizeof e) && c.poll_unit == 1);
+    assert(!cfg_set(&c, "poll_unit", "0", e, sizeof e) && !strcmp(e, "poll_unit: 1 to 247"));
+    assert(!cfg_set(&c, "poll_unit", "248", e, sizeof e) && !cfg_set(&c, "poll_unit", "257", e, sizeof e));
+    assert(c.poll_unit == 1);                                  /* 257 didn't wrap to 1 and stick */
+    assert(cfg_valid(&c));
+}
+
+static void test_mqtt_show(void)
+{
+    cfg_t c = sample(); struct cap k; k.all[0] = 0;
+    cfg_show(&c, grab, &k);
+    assert(strstr(k.all, "mqtt_host broker.example\n") && strstr(k.all, "mqtt_port 1884\n"));
+    assert(strstr(k.all, "mqtt_user plant user, 2\n") && strstr(k.all, "mqtt_pass set\n"));
+    assert(strstr(k.all, "mqtt_prefix ha/test\n") && strstr(k.all, "poll_s 10\n") && strstr(k.all, "poll_unit 7\n"));
+    assert(!strstr(k.all, "s3cret-mqtt"));
+    cfg_defaults(&c); k.all[0] = 0; cfg_show(&c, grab, &k);
+    assert(strstr(k.all, "mqtt_host none (MQTT off)\n") && strstr(k.all, "mqtt_pass not set\n"));
+    assert(strstr(k.all, "mqtt_user none\n") && strstr(k.all, "mqtt_prefix homeassistant\n"));
+}
+
 int main(void)
 {
     test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick(); test_save_slot();
     test_set(); test_no_stale_tail(); test_valid(); test_show();
+    test_v1(); test_versions(); test_mqtt_set(); test_mqtt_show();
     puts("OK");
     return 0;
 }
