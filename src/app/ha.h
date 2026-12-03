@@ -1,0 +1,44 @@
+/* ha.h — Home Assistant over MQTT: the node id, the topics, one retained discovery config per
+ * entity (from the hsc941 table) plus "Controller link", and what to publish when: every config
+ * after each connect and each `online` from Home Assistant, then the controller link, then the
+ * state (on change, and at least every 60 s). One message per call. Pure C. */
+#ifndef HA_H
+#define HA_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "hsc941.h"
+#include "mqtt.h"
+#include "poll.h"
+
+#define HA_ENTITIES    (HSC_COUNT + 1)   /* and "Controller link" (index HSC_COUNT) */
+#define HA_NODE_MAX    16                /* "cmm366a_" + 6 hex digits + NUL */
+#define HA_PREFIX_MAX  33                /* config's CFG_PREFIX_MAX + 1 */
+#define HA_CONFIG_MAX  640               /* the longest config is about 440 bytes */
+#define HA_STATE_MS    60000
+
+typedef struct {
+    char     node[HA_NODE_MAX];
+    char     base[8 + HA_NODE_MAX];      /* "cmm366a/<node>" */
+    char     prefix[HA_PREFIX_MAX];
+    uint16_t next;                       /* the next config to send; HA_ENTITIES: all sent */
+    bool     link_due;                   /* send the controller link (after a connect) */
+    bool     link_sent, link_online;     /* what was last sent for it */
+    bool     state_due;
+    hsc_snapshot_t last;                 /* the last state sent */
+    uint32_t t_state;
+} ha_t;
+
+/* "cmm366a_" + the low 24 bits of FNV-1a 32 over the chip's 12 UID bytes, in hex. */
+void   ha_node_id(const uint8_t uid[12], char out[HA_NODE_MAX]);
+void   ha_init(ha_t *h, const char *node, const char *prefix);
+/* "cmm366a/<node>/<leaf>". Each returns the length, 0 if cap is too small. */
+size_t ha_topic(const ha_t *h, const char *leaf, char *out, size_t cap);
+/* "<prefix>/sensor|binary_sensor/<node>/<key>/config"; i in 0..HA_ENTITIES-1. */
+size_t ha_config_topic(const ha_t *h, int i, char *out, size_t cap);
+/* Entity i's discovery config (JSON, NUL-terminated). */
+size_t ha_config(const ha_t *h, int i, char *out, size_t cap);
+/* Call every pass: publishes at most one message through m. */
+void   ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, uint32_t now);
+
+#endif
