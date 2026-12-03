@@ -8,6 +8,9 @@ usage: tools/console.py "cmd" ["cmd" ...]    run each command, print its reply
        tools/console.py --webpass-from FILE   run `webpass`, both answers from FILE (a password=
                                               line, or the password alone on the first line);
                                               it shows as <webpass>
+       tools/console.py --mqtt-from FILE      run `mqtt` with host=, port=, user= and password=
+                                              from FILE (port, user, password may be left out);
+                                              the host, user and password show as <mqtt>
        (either may be followed by more commands)
        tools/console.py --port               print the serial device and exit
 Interactive use: screen $(tools/console.py --port)   (Ctrl-A K quits)
@@ -112,6 +115,13 @@ def main():
             sys.exit("no password in " + cmds[1])
         hide = [(pw, "<webpass>")]
         cmds = [("webpass", [pw, pw])] + cmds[2:]
+    elif cmds[:1] == ["--mqtt-from"] and len(cmds) > 1:
+        vals = dict(l.rstrip("\r\n").split("=", 1) for l in open(cmds[1]) if "=" in l)
+        if not vals.get("host"):
+            sys.exit("no host= in " + cmds[1])
+        hide = sorted([(vals["host"], "<mqtt>"), (vals.get("user", ""), "<mqtt>"),
+                       (vals.get("password", ""), "<mqtt>")], key=lambda h: -len(h[0]))   # longest first
+        cmds = [("mqtt", [vals["host"], vals.get("port", ""), vals.get("user", ""), vals.get("password", "")])] + cmds[2:]
     fd = open_raw(port)
     try:
         read_until(fd, b"\x00", 0.2)            # drain

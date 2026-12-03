@@ -1,7 +1,8 @@
 #!/bin/sh
 # Refuse a commit that carries LAN addresses, local paths, MACs, the Wi-Fi credentials from
-# secrets/wifi, or the private names in secrets/private-names (host names and the like, one per
-# line; kept out of the repo so this script doesn't publish them). Checks the staged text files.
+# secrets/wifi, the MQTT broker and passwords from secrets/mqtt and secrets/mqtt-test, or the
+# private names in secrets/private-names (host names and the like, one per line; kept out of the
+# repo so this script doesn't publish them). Checks the staged text files.
 # Prints file:line only, never the match.
 #   tools/privacy_grep.sh && git commit
 cd "$(git rev-parse --show-toplevel)" || exit 1
@@ -15,6 +16,10 @@ trap 'rm -f "$tmp" "$sec"' EXIT
 if [ -f secrets/wifi ]; then
   sed -n -e 's/^ssid=//p' -e 's/^password=//p' secrets/wifi | sed 's/\r$//' | grep -v '^$' > "$sec"
 fi
+# The broker's name and password (secrets/mqtt), the test broker's password (secrets/mqtt-test).
+for f in secrets/mqtt secrets/mqtt-test; do
+  [ -f "$f" ] && sed -n -e 's/^host=//p' -e 's/^password=//p' "$f" | sed 's/\r$//' | grep -v '^$' >> "$sec"
+done
 if [ -f secrets/private-names ]; then
   sed 's/\r$//' secrets/private-names | grep -v '^$' >> "$sec"
 else

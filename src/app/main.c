@@ -18,6 +18,9 @@
 #include "rng.h"
 #include "wipe.h"
 #include "blink.h"
+#include "mqtt.h"
+#include "poll.h"
+#include "ha.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -31,12 +34,28 @@ static bool dirty;                    /* changed since the last save */
 static settings_origin_t origin;
 
 static net_t net;
+static mqtt_t mq;                     /* the MQTT session, over net's broker socket */
+static poll_t pl;                     /* the two reads (poll.c builds them) */
+static ha_t ha;                       /* Home Assistant discovery and state */
+static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 
-/* The settings in effect, applied live: the gateway (write list, RS485 line) and the module
- * (WiFi, ports, speed; net restarts the module only if one of those changed). */
+/* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
+ * prefix starts discovery afresh (mqtt reconnects, as its subscription changed). */
+static void mqtt_apply(void) {
+    if (strcmp(ha.prefix, cfg.mqtt_prefix)) ha_init(&ha, node, cfg.mqtt_prefix);
+    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX];
+    ha_topic(&ha, "status", will, sizeof will);
+    snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
+    mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, board_ms());
+    poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
+}
+
+/* The settings in effect, applied live: the gateway (write list, RS485 line), the module (WiFi,
+ * ports, speed; net restarts the module only if one of those changed), MQTT and polling. */
 static void apply(void) {
     gateway_settings(&cfg);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
+    mqtt_apply();
 }
 
 #ifdef CMM_DEBUG
@@ -80,6 +99,24 @@ static void io_closed(void *ctx, int kind, uint16_t rport) {
     if (kind == NET_KIND_MODBUS) gateway_closed(rport);
     else if (kind == NET_KIND_HTTP) web_closed(rport);
 }
+/* The broker socket's events, to the MQTT session (which sends only from mqtt_poll). */
+static void io_broker(void *ctx, int ev, int why, const uint8_t *d, size_t n) {
+    (void)ctx;
+    if (ev == NET_BEV_OPEN) mqtt_opened(&mq, board_ms());
+    else if (ev == NET_BEV_DATA) mqtt_rx(&mq, d, n, board_ms());
+    else mqtt_closed(&mq, why == NET_BFAIL_NAME ? MQTT_WHY_NAME : why == NET_BFAIL_CONNECT ? MQTT_WHY_CONNECT : MQTT_WHY_CLOSED,
+                     board_ms());
+}
+static bool mq_open(void *ctx, const char *host, uint16_t port) { (void)ctx; return net_broker_open(&net, host, port); }
+static size_t mq_send(void *ctx, const uint8_t *d, size_t n) { (void)ctx; return net_broker_send(&net, d, n); }
+static void mq_close(void *ctx) { (void)ctx; net_broker_close(&net); }
+
+/* poll's requests: the only Modbus requests the CMM makes of its own (tests/host.sh checks). */
+static bool poll_send(void *ctx, uint8_t unit, const uint8_t *pdu, uint16_t len, uint32_t tag) {
+    (void)ctx;
+    return gateway_local(unit, pdu, len, tag);
+}
+static void poll_done(uint32_t tag, int status, const uint8_t *pdu, size_t n) { poll_reply(&pl, tag, status, pdu, n, board_ms()); }
 
 /* The page saved new settings into cfg: they are saved and in effect. */
 static void web_changed(void) {
@@ -113,6 +150,26 @@ static void leds(uint32_t now) {
 }
 
 /* ------------------------------------------------------------- commands -- */
+
+/* status's MQTT line. Never the broker's name (ruling 9: a pasted status stays private). */
+static void mqtt_line(void) {
+    uint32_t now = board_ms();
+    mqtt_status_t s;
+    mqtt_status(&mq, now, &s);
+    if (s.state == MQTT_OFF) { console_printf("mqtt: off (no broker set; use the mqtt command)\r\n"); return; }
+    char what[80];
+    if (s.state == MQTT_WAIT && !mq.link) snprintf(what, sizeof what, "waiting for WiFi");
+    else if (s.state == MQTT_WAIT) snprintf(what, sizeof what, "%s, next try in %lu s", s.why ? mqtt_why_text(s.why) : "waiting",
+                                            (unsigned long)(s.retry_ms + 999) / 1000);
+    else if (s.state == MQTT_UP) snprintf(what, sizeof what, "connected, discovery %u/%u", ha.next < HA_ENTITIES ? ha.next : HA_ENTITIES,
+                                          HA_ENTITIES);
+    else snprintf(what, sizeof what, "%s", mqtt_state_text(s.state));
+    const char *ctl = pl.have && pl.online ? "online" : pl.fails >= POLL_OFFLINE_AFTER ? "offline (no answer)" : "not yet polled";
+    char good[24] = "never";
+    if (pl.have) snprintf(good, sizeof good, "%lu s ago", (unsigned long)((now - pl.t_good) / 1000));
+    console_printf("mqtt: %s; published %lu, connects %lu; controller %s, last good poll %s, failed polls %lu\r\n", what,
+                   (unsigned long)s.published, (unsigned long)s.connects, ctl, good, (unsigned long)pl.failed);
+}
 
 static void cmd_status(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -153,6 +210,7 @@ static void cmd_status(int argc, char **argv) {
                    ncl, (unsigned long)g.requests, (unsigned long)g.replies, (unsigned long)g.exceptions,
                    (unsigned long)g.timeouts, (unsigned long)g.refused, (unsigned long)g.busy,
                    gateway_alarm() ? "; ALARM: the last 3 requests timed out" : "");
+    mqtt_line();
     if (settings_seq())
         console_printf("settings: save %lu in use%s\r\n", (unsigned long)settings_seq(), dirty ? ", unsaved changes" : "");
     else
@@ -170,6 +228,10 @@ static void cmd_set(int argc, char **argv) {
     if (argc < 2) { console_printf("usage: set <name> <value>   (names: see show)\r\n"); return; }
     if (!strcmp(argv[1], "wifi_pass") || !strcmp(argv[1], "wifi_ssid")) {
         console_printf("use the wifi command (it doesn't echo the password)\r\n");
+        return;
+    }
+    if (!strcmp(argv[1], "mqtt_pass")) {
+        console_printf("use the mqtt command (it doesn't echo the password)\r\n");
         return;
     }
     char value[200] = "";                 /* the rest of the line: writers may hold spaces */
@@ -207,6 +269,65 @@ static void wifi_ssid_done(const char *line) {
 static void cmd_wifi(int argc, char **argv) {
     (void)argc; (void)argv;
     console_ask("Network name: ", false, wifi_ssid_done);
+}
+
+/* mqtt: asks for the broker, port, username and password (never echoed). mqtt off: no broker,
+ * so no MQTT and no polling; the prefix and poll settings stay (ruling 3). */
+static char mq_host[CFG_HOST_MAX + 1], mq_port[8], mq_user[CFG_USER_MAX + 1];
+static void mq_wipe(void) {
+    wipe(mq_host, sizeof mq_host);
+    wipe(mq_port, sizeof mq_port);
+    wipe(mq_user, sizeof mq_user);
+}
+/* t's MQTT fields into effect (t wiped), or err printed and nothing changed. */
+static void mq_take(cfg_t *t, bool ok, const char *err, const char *done) {
+    if (!ok) { wipe(t, sizeof *t); console_printf("%s\r\n", err); return; }
+    cfg = *t;
+    wipe(t, sizeof *t);
+    dirty = true;
+    apply();
+    console_printf("%s\r\n", done);
+}
+static void mqtt_pass_done(const char *line) {
+    if (!line) { mq_wipe(); console_printf("cancelled\r\n"); return; }
+    cfg_t t = cfg;
+    char err[160];
+    bool ok = cfg_set(&t, "mqtt_host", mq_host, err, sizeof err) &&
+              cfg_set(&t, "mqtt_port", mq_port[0] ? mq_port : "1883", err, sizeof err) &&
+              cfg_set(&t, "mqtt_user", mq_user, err, sizeof err) && cfg_set(&t, "mqtt_pass", line, err, sizeof err);
+    mq_wipe();
+    mq_take(&t, ok, err, "ok (connecting now; type save to keep it after a restart)");
+}
+static void mqtt_user_done(const char *line) {
+    if (!line) { mq_wipe(); console_printf("cancelled\r\n"); return; }
+    if (strlen(line) > CFG_USER_MAX) { mq_wipe(); console_printf("a username is at most %d characters\r\n", CFG_USER_MAX); return; }
+    strcpy(mq_user, line);
+    console_ask("Password (not shown; Enter for none): ", true, mqtt_pass_done);
+}
+static void mqtt_port_done(const char *line) {
+    if (!line) { mq_wipe(); console_printf("cancelled\r\n"); return; }
+    if (strlen(line) >= sizeof mq_port) { mq_wipe(); console_printf("mqtt_port: 1 to 65535\r\n"); return; }
+    strcpy(mq_port, line);
+    console_ask("Username (Enter for none): ", false, mqtt_user_done);
+}
+static void mqtt_host_done(const char *line) {
+    if (!line) { console_printf("cancelled\r\n"); return; }
+    if (!line[0]) { console_printf("no broker given; nothing changed (mqtt off turns MQTT off)\r\n"); return; }
+    if (strlen(line) > CFG_HOST_MAX) { console_printf("a broker name is at most %d characters\r\n", CFG_HOST_MAX); return; }
+    strcpy(mq_host, line);
+    console_ask("Port (Enter for 1883): ", false, mqtt_port_done);
+}
+static void cmd_mqtt(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "off")) {
+        cfg_t t = cfg;
+        char err[160];
+        bool ok = cfg_set(&t, "mqtt_host", "", err, sizeof err) && cfg_set(&t, "mqtt_port", "1883", err, sizeof err) &&
+                  cfg_set(&t, "mqtt_user", "", err, sizeof err) && cfg_set(&t, "mqtt_pass", "", err, sizeof err);
+        mq_take(&t, ok, err, "MQTT off, polling stopped (type save to keep it after a restart)");
+        return;
+    }
+    if (argc >= 2) { console_printf("usage: mqtt       (asks for the broker; the password isn't shown)\r\n       mqtt off   (no broker: no MQTT, no polling)\r\n"); return; }
+    console_ask("Broker host name or address: ", false, mqtt_host_done);
 }
 
 /* webpass: asked twice, never echoed; webpass new: 16 random characters, shown once. */
@@ -282,7 +403,7 @@ static void factory_done(const char *line) {
 }
 static void cmd_factory(int argc, char **argv) {
     (void)argc; (void)argv;
-    console_ask("Erase all settings (WiFi, web password, write list)? Type yes: ", false, factory_done);
+    console_ask("Erase all settings (WiFi, web password, write list, MQTT)? Type yes: ", false, factory_done);
 }
 
 static void cmd_dfu(int argc, char **argv) {
@@ -321,7 +442,7 @@ static const console_cmd_t commands[] = {
 #ifdef TEST_HANG
     {"hang",   "              TEST BUILD: stop feeding the watchdog", cmd_hang},
 #endif
-    {"status", "              uptime, clock, memory, serial errors, settings", cmd_status},
+    {"status", "              uptime, clock, memory, serial errors, MQTT, settings", cmd_status},
     {"show",   "              the settings (never the passwords)", cmd_show},
     {"set",    "<name> <value> change a setting (see show for names)", cmd_set},
     {"wifi",   "              set the WiFi network and password (asks; no echo)", cmd_wifi},
@@ -330,6 +451,7 @@ static const console_cmd_t commands[] = {
     {"dfu",    "              restart into the USB bootloader (for flashing)", cmd_dfu},
     {"reset",  "              restart", cmd_reset},
     {"webpass", "[new|off]    set the web password (or make a random one, or clear it)", cmd_webpass},
+    {"mqtt",   "[off]         set the MQTT broker (asks; the password isn't shown), or turn MQTT off", cmd_mqtt},
 #ifdef CMM_DEBUG
     {"module", "off           DEBUG BUILD: cut the module's power (a fault test)", cmd_module},
     {"modlog", "              DEBUG BUILD: the last 4 KB to and from the module (secrets and payloads hidden)", cmd_modlog},
@@ -345,10 +467,20 @@ int main(void) {
     origin = settings_load(&cfg);
     mod_uart_init(cfg.module_baud);
     gateway_init(&net, &cfg);              /* also opens the RS485 line */
-    static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, NULL, NULL};
+    static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, io_broker, NULL};
     net_init(&net, &io);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
     net_start(&net, board_ms());
+    uint8_t uid[12];
+    board_uid(uid);
+    ha_node_id(uid, node);
+    wipe(uid, sizeof uid);
+    static const mqtt_io_t mio = {mq_open, mq_send, mq_close, NULL};
+    mqtt_init(&mq, &mio);
+    poll_init(&pl, poll_send, NULL);
+    gateway_local_handler(poll_done);
+    ha_init(&ha, node, cfg.mqtt_prefix);
+    mqtt_apply();
     web_init(&net, &cfg, web_changed);
 
     RCC->AHB2ENR |= RCC_AHB2ENR_OTGFSEN;
@@ -373,7 +505,12 @@ int main(void) {
 #ifdef CMM_DEBUG
         if (modlog_rx_in_data(&mlog) && !net_rx_in_data(&net)) modlog_rx_reset(&mlog);   /* net gave up on DATA */
 #endif
-        gateway_poll(board_ms());
+        gateway_poll(board_ms());          /* poll's replies come from here */
+        poll_tick(&pl, board_ms());
+        ha_tick(&ha, &mq, &pl, board_ms());  /* at most one message, sent by mqtt_poll */
+        net_status_t ns;
+        net_status(&net, &ns);
+        mqtt_poll(&mq, board_ms(), ns.state == NET_UP);
         web_poll(board_ms());
         leds(board_ms());
         tud_task();

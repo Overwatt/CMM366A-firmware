@@ -132,6 +132,11 @@ static uint32_t boot_request __attribute__((section(".noinit")));
 
 static uint32_t reset_csr;
 
+void board_uid(uint8_t out[12]) {
+    const volatile uint8_t *u = (const volatile uint8_t *)UID_BASE;
+    for (int i = 0; i < 12; i++) out[i] = u[i];
+}
+
 const char *board_reset_cause(void) {
     if (reset_csr & RCC_CSR_IWDGRSTF) return "watchdog";
     if (reset_csr & RCC_CSR_WWDGRSTF) return "window watchdog";
