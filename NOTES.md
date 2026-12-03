@@ -360,6 +360,40 @@ broker.
   `.local` broker names. The LEDs weren't looked at during the controller test (the gateway's
   alarm state was).
 
+## RS232 as the controller line, tested 2026-12-03
+
+The release build of branch `rs232-line` (48e60f0), flashed over the release build of project
+2; `tools/rs485.py serve 7200 9600 --hsc941` on the Mac's USB-RS485 adapter as the controller,
+`poll_s` 10.
+
+- **Project 2's settings came through.** The first start read save 5 (version 2): `line rs485`,
+  the line at 9600 8N1, 1000 ms, 0 ms, and every other setting unchanged (a hash of `show`'s
+  output, the new `line` line left out, matched the one taken before the flash). MQTT
+  connected and the controller was online about 40 s after the flash.
+- **RS485 as before.** Both reads every poll, a Modbus TCP read answered. Per good poll the line
+  sent 16 bytes and heard 139 (the two replies, 16 + 123): the RS485 transceiver does not hear
+  its own frames. `/api/status` `gw.line` and `/api/settings` `line` both said `rs485`.
+- **RS232, with a jumper on terminals 11-12** (`set line rs232`, in RAM only). Only the coils
+  read goes out per poll (it fails, so the registers read is skipped): sent and heard each grew
+  by 8 per poll, by 24 over 30 s, and by 8 more for one Modbus TCP read. Heard matched sent to
+  the byte from the switch on: no stray byte, `serial errors ... RS232 0`. Nothing reached the
+  RS485 test controller (its log didn't grow). The looped-back requests are dropped as the
+  CMM's own echo, so every poll timed out: the controller went offline after 3 failed polls,
+  MQTT stayed connected. The Modbus TCP read got exception 0B after about 1 s (the line
+  timeout). The gateway counted 2 bad frames in 7 timeouts (an echo byte landing just after the
+  send ended). The user saw the RS232 LED lit steady, RS485 off, POWER/ALARM red, and the page's
+  "Controller line" saying RS232 not responding with Port RS232.
+- **The jumper off:** over 30 s sent grew by 24 and heard by 0. So the heard bytes came back
+  through the jumper: PB10 drives terminal 12 and terminal 11 reaches PB11, as the pin map says.
+- **Back to RS485** (`set line rs485`): the next poll was answered (heard +139), the controller
+  online again, the LEDs normal (RS485 flashing, RS232 off, green).
+- **A version 3 save and a restart.** The user saved the Controller line form on the page
+  (Port RS485, after a reload: the form doesn't follow console changes): save 6, the first
+  version 3 slot. After `reset`: save 6 in use, `line rs485`, the `show` hash the same, MQTT and
+  the controller back in about 35 s.
+- Not tested: a real Modbus device on RS232 (none on hand), a start with `line rs232` saved, and
+  a speed change while on RS232.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
@@ -450,5 +484,6 @@ of a public repo. Which firmware the module actually runs is unknown until we as
 - Whether the module keeps its TCP servers across a WiFi drop (`STATION_DOWN` then `UP`).
   The firmware restarts them to be safe.
 - Whether `AT+WJAP=<ssid>,` (empty key) joins an open network.
-- What the RS232 and LINK ports carry (later projects).
+- What the LINK port carries; whether a real Modbus device works on the RS232 port (none on
+  hand).
 - How stock's PC software talks over USB, and the cloud protocol on port 91 (not needed now).
