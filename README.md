@@ -186,11 +186,17 @@ Worth knowing:
 ## Going back to older firmware
 
 This firmware saves settings version 3. Project 1's firmware reads version 1 only, project 2's
-versions 1 and 2, so going back to either after a `save` loses the settings: after one save it
-finds the other slot's older save (the settings from before), after two or more it starts with
-defaults. Note them with `show` before you go back (it never shows the passwords: have those to
-hand), then set them again. The bring-up console (`build/bringup.bin`) can also dump the EEPROM:
-`eedump 1024`.
+versions 1 and 2, so going back to either after a `save` (a save on the page counts) loses the
+settings: after one save it finds the other slot's older save (the settings from before), but
+only if that older firmware can read the other slot: project 1 can't read a version 2 slot, so
+going back to project 1 can start from defaults even after one save here. After two or more
+saves it starts with defaults. Note the settings with `show` before you go back (it never shows
+the passwords: have those to hand), then set them again. The bring-up console
+(`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
+
+Coming back to this firmware after saving on older firmware can bring back an older version 3
+save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and the
+leftover version 3 slot has a higher seq and wins. Check `show` after coming back.
 
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
 at the end), so going back from a later firmware keeps the settings this one knows.

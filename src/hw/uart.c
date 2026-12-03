@@ -155,6 +155,8 @@ static void pin_in(GPIO_TypeDef *g, int pin) {
 }
 
 void line_init(int port, uint32_t baud, int format) {
+    board_rs485_transmit(false);               /* RS485 in receive first, whichever port: the bus is
+                                                  never driven during a switch */
     bool rs232 = port == LINE_RS232;
     USART_TypeDef *u = rs232 ? USART3 : USART6;
     if (l_u && l_u != u) {                     /* the other port: off, its pins given back */
@@ -169,7 +171,6 @@ void line_init(int port, uint32_t baud, int format) {
     l_irq = rs232 ? USART3_IRQn : USART6_IRQn;
     NVIC_DisableIRQ(l_irq);
     u->CR1 = 0;
-    board_rs485_transmit(false);               /* RS485 in receive, whichever port */
     l_sending = false;
     u->CR2 = format == 3 ? USART_CR2_STOP_1 : 0;                        /* 8N2: two stop bits */
     u->CR3 = 0;

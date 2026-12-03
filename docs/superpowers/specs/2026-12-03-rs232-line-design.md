@@ -75,7 +75,8 @@ int      line_port(void);                                   /* the port in use *
 - **Reading:** version 1 and 2 slots as now, with `line` = `rs485`. Version 3 and **any later
   version** whose payload is at least `PAYLOAD_V3` (and fits the slot): read the fields this
   firmware knows, ignore the rest. Later versions may only append fields, never change existing
-  ones. So a future setting never again locks out older firmware.
+  ones or widen their valid values (a slot this firmware finds invalid is skipped, and its
+  settings lost here). So a future setting never again locks out older firmware.
 - **Validity:** `line` must be 0 or 1 (a slot with another value is invalid, like a bad format).
 - **Writing:** always version 3.
 - **Going back** to project 2's firmware after a v3 save: it reads only versions 1 and 2, so it

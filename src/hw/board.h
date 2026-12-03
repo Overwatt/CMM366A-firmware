@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define BOARD_PCLK1 30000000u            /* APB1: USART2 */
+#define BOARD_PCLK1 30000000u            /* APB1: USART2, USART3 */
 #define BOARD_PCLK2 60000000u            /* APB2: USART6 */
 
 void     board_init(void);                /* call first: clocks, SysTick, TIM2, GPIO */

@@ -17,7 +17,8 @@
 #define CFG_MAGIC         0x434D4D31u      /* "CMM1" */
 #define CFG_VERSION       3                /* written; versions 1 (project 1) and 2 (project 2)
                                               are read too, and any later version: from 3 on,
-                                              fields are only ever appended */
+                                              fields are only ever appended, and existing ones
+                                              keep their meaning and valid values */
 enum { CFG_8N1, CFG_8E1, CFG_8O1, CFG_8N2 };
 enum { CFG_LINE_RS485, CFG_LINE_RS232 };   /* the same numbers as uart.h's LINE_RS485, LINE_RS232 */
 typedef struct {

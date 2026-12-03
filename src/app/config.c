@@ -157,9 +157,10 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
     const uint8_t *p = in;
     if (get_u32(&p) != CFG_MAGIC) return false;
     uint16_t ver = get_u16(&p), len = get_u16(&p);
-    /* Versions 1 and 2 have exact lengths. From 3 on, fields are only ever appended: a later
-     * version's slot is read for the fields this firmware knows, the rest ignored, as long as
-     * its CRC lies within the slot. */
+    /* Versions 1 and 2 have exact lengths. From 3 on, fields are only ever appended, and
+     * existing ones keep their meaning and valid values (a widened value fails cfg_valid and
+     * loses the slot). A later version's slot is read for the fields this firmware knows, the
+     * rest ignored, as long as its CRC lies within the slot. */
     if (!((ver == 1 && len == PAYLOAD_V1) || (ver == 2 && len == PAYLOAD_V2) ||
           (ver >= 3 && len >= PAYLOAD_V3 && HDR_LEN + (size_t)len + 4 <= CFG_SLOT_SIZE))) return false;
     uint32_t s = get_u32(&p);
