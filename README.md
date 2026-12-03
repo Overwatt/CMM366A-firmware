@@ -22,8 +22,11 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
   nobody may write. Others get exception 01, and the request never reaches the controller.
 - **The firmware's own Modbus requests are two reads,** FC01 coils 0 to 87 and FC03 registers
   0x0007 to 0x0041, to `poll_unit`, and only while a broker is set. Nothing from MQTT can make it
-  send anything else: it subscribes only to Home Assistant's status topic.
-- The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
+  send anything else: it subscribes only to Home Assistant's status topic and, while
+  `relay_control` is on, the relay's command topic, which reaches only the relay.
+- **The relay (PC0) is driven only while `relay_control` is on,** and it is off after every
+  start. With `relay_control off` (the default) the firmware never drives it. The USB host
+  port's 5 V (PC8) stays off.
 - **One serial port at a time.** With `line rs232`, the RS485 transceiver is held in receive and
   the firmware never drives the RS485 bus. With `line rs485` (the default), the RS232 port is
   never driven.
@@ -94,8 +97,8 @@ Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent an
 the last restart's cause), `show` (the settings, never the passwords), `set <name> <value>`
 (`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`,
 `mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`,
-`poll_s`, `poll_unit`), `mqtt`, `mqtt off`, `save`, `factory` (erase the settings), `reset`,
-`dfu`, `help`.
+`poll_s`, `poll_unit`, `relay_control`), `mqtt`, `mqtt off`, `relay on`, `relay off` (see
+[The relay](#the-relay)), `save`, `factory` (erase the settings), `reset`, `dfu`, `help`.
 
 `line` chooses the controller's port: `rs485` (terminals 8 B(-), 9 A(+), 10 SCR; the default) or
 `rs232` (terminals 11 RX, 12 TX, 13 GND). The four `rs485_*` settings (speed, format, reply
@@ -117,11 +120,11 @@ passes on only about 5 clients per port: a 6th connects but its requests never a
 ## The page
 
 `http://<board>/` shows the gateway's state: the Modbus TCP clients and counters, the controller
-line (its port, RS485 or RS232, and its settings), the WiFi signal. Anyone on the LAN can read
-it. Saving the line settings, the write list or the MQTT settings, or changing the password,
-asks for the web password; after 5 wrong ones, saving is refused for 60 s. The WiFi network is
-set over USB only, so a mistake on the page can't take the board off the network. The page is
-plain HTTP: change the password from a network you trust.
+line (its port, RS485 or RS232, and its settings), the WiFi signal, the relay. Anyone on the LAN
+can read it. Saving settings, switching the relay or changing the password asks for the web
+password; after 5 wrong ones, saving is refused for 60 s. The WiFi network is set over USB only,
+so a mistake on the page can't take the board off the network. The page is plain HTTP: change
+the password from a network you trust.
 
 The MQTT station shows the session's state, the broker, messages published, Home Assistant's
 discovery progress, the controller link and the last good poll; its settings set the broker,
@@ -148,10 +151,14 @@ the same across restarts and settings resets):
 | `…/status` | yes | `online` once connected; the last will, `offline`, when the CMM goes |
 | `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row |
 | `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
+| `…/relay` | yes | `ON` or `OFF`, while `relay_control` is on: the relay's state |
+| `…/relay/set` | (subscribed) | `ON` or `OFF`, while `relay_control` is on: switches the relay |
 
-Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), retained,
-after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 38
-KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities.
+Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), and the
+relay's switch to `<prefix>/switch/<node>/relay/config` while `relay_control` is on, retained,
+after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about
+38 KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities
+(112 with the relay's switch).
 The 24 core ones are enabled: the voltages, currents, frequency, power and load, the engine's
 temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy, the
 common alarm, warning and shutdown, on load, and the three mode indicators (auto, manual, stop).
@@ -183,9 +190,34 @@ Worth knowing:
 - **Changing the prefix** leaves the old discovery configs retained on the broker under the old
   prefix: clear them with an MQTT tool.
 
+## The relay
+
+The relay (terminals 5 NO, 6 COM, 7 NC; contacts rated 1 A at 30 V DC) can be switched from the
+page, from Home Assistant and over USB once `relay_control` is on: `set relay_control on` (then
+`save`), or the Relay station on the page. With it off (the default) the firmware never drives
+the relay and refuses every command.
+
+- **Off at every start.** The relay is released after every power-up and restart, and while the
+  firmware is being updated or restarting (nothing drives it then). Its state is never saved. To
+  keep something powered through those moments, wire it through NC (6 and 7): a released relay
+  closes NC.
+- **For a battery charger,** switch a contactor's coil or the charger's enable input, not the
+  mains. Wired through NC, the switch reads "on" while charging is stopped.
+- **The page:** the Relay station shows the state and has Switch on and Switch off, with the web
+  password (and the same lockout after wrong passwords as saving settings).
+- **USB:** `relay on`, `relay off`. `status` shows `relay: on (control on)`, `relay: off
+  (control on)` or `relay: not in use (control off)`.
+- **Home Assistant:** while a broker is set, a switch, "CMM relay", on the Generator device. It
+  stays usable while the controller is offline (it depends only on the CMM's own status).
+  Commands go to `cmm366a/<node>/relay/set` (exactly `ON` or `OFF`); the state comes back,
+  retained, on `cmm366a/<node>/relay`. A retained command is ignored, so a stale `ON` left on
+  the broker never switches the relay on after a restart. Anyone who may publish to that topic
+  on your broker can switch the relay. Turning `relay_control` off removes the switch.
+- A lost broker or WiFi, or the controller going offline, leaves the relay as it is.
+
 ## Going back to older firmware
 
-This firmware saves settings version 3. Project 1's firmware reads version 1 only, project 2's
+This firmware saves settings version 4. Project 1's firmware reads version 1 only, project 2's
 versions 1 and 2, so going back to either after a `save` (a save on the page counts) loses the
 settings: after one save it finds the other slot's older save (the settings from before), but
 only if that older firmware can read the other slot: project 1 can't read a version 2 slot, so
@@ -195,11 +227,13 @@ the passwords: have those to hand), then set them again. The bring-up console
 (`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
 
 Coming back to this firmware after saving on older firmware can bring back an older version 3
-save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and the
+or 4 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and the
 leftover version 3 slot has a higher seq and wins. Check `show` after coming back.
 
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
-at the end), so going back from a later firmware keeps the settings this one knows.
+at the end), so going back from a later firmware keeps the settings this one knows. The RS232
+firmware (settings version 3) is one: going back to it keeps the settings, and it ignores
+`relay_control` (it never drives the relay).
 
 ## The LEDs
 
