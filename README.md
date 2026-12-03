@@ -21,10 +21,12 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
 - The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
 - The WiFi password and the web password are never shown, by the console or the page. A debug
   build's `modlog` never holds them either: it hides them as it records the module's bytes.
-- Copies of secrets in RAM are wiped once used: the typed line, the console's print buffer,
-  the page's requests, the settings copies. TinyUSB's USB serial buffers can't be wiped (1 KB
-  in, 4 KB out): they keep what was last typed and printed, the password `webpass new` shows
-  once included, until later console traffic overwrites them.
+- The firmware wipes its copies of secrets once used: the typed line, the console's print
+  buffer, the parsed page requests, the settings copies. Some buffers keep the last traffic
+  until newer traffic overwrites it: TinyUSB's USB serial buffers, which can't be wiped (1 KB
+  in, 4 KB out; they hold what was last typed and printed, the password `webpass new` shows
+  once included), and the module's receive path (the 2 KB serial ring and the AT parser's
+  buffer, which hold the page's last requests).
 - A generator can start. Point write tests at a test device, never at a live controller.
 
 ## Build
