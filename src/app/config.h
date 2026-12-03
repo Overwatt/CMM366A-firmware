@@ -15,8 +15,11 @@
 #define CFG_PREFIX_MAX    32
 #define CFG_SLOT_SIZE     1024
 #define CFG_MAGIC         0x434D4D31u      /* "CMM1" */
-#define CFG_VERSION       2                /* written; version 1 slots (project 1) are read too */
+#define CFG_VERSION       3                /* written; versions 1 (project 1) and 2 (project 2)
+                                              are read too, and any later version: from 3 on,
+                                              fields are only ever appended */
 enum { CFG_8N1, CFG_8E1, CFG_8O1, CFG_8N2 };
+enum { CFG_LINE_RS485, CFG_LINE_RS232 };   /* the same numbers as uart.h's LINE_RS485, LINE_RS232 */
 typedef struct {
     char     wifi_ssid[CFG_SSID_MAX + 1];
     char     wifi_pass[CFG_PASS_MAX + 1];
@@ -37,8 +40,10 @@ typedef struct {
     char     mqtt_prefix[CFG_PREFIX_MAX + 1];  /* Home Assistant's discovery prefix, default "homeassistant" */
     uint16_t poll_s;                        /* 1..3600, default 5 */
     uint8_t  poll_unit;                     /* the controller's Modbus address, 1..247, default 1 */
+    uint8_t  line;                          /* CFG_LINE_RS485 (default) or CFG_LINE_RS232: the
+                                               controller's port; the rs485_* settings apply to it */
 } cfg_t;
-void     cfg_defaults(cfg_t *c);    /* empty WiFi, no web password, empty writers, 9600 8N1,
+void     cfg_defaults(cfg_t *c);    /* empty WiFi, no web password, empty writers, RS485 9600 8N1,
                                        1000 ms, 0 ms, 502, 80, 115200; MQTT off, 1883, homeassistant, 5 s, unit 1 */
 bool     cfg_valid(const cfg_t *c);
 uint32_t cfg_crc32(const void *d, size_t n);   /* IEEE 802.3 (zlib's crc32) */
@@ -46,14 +51,14 @@ uint32_t cfg_crc32(const void *d, size_t n);   /* IEEE 802.3 (zlib's crc32) */
  * it. Little-endian, field by field (never memcpy of the struct). Unused bytes 0xFF. */
 void     cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE]);
 bool     cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq); /* also cfg_valid;
-                                       version 1 (project 1) or 2; a version 1 slot gets the MQTT defaults */
+                                       version 1 (project 1), 2 (project 2), 3, or a later version with at least version 3's fields (the rest ignored); an older slot gets the defaults for what it lacks */
 /* Both slots as read: 0 or 1 for the one used (higher seq wins; a seq wrap is fine with
  * serial-number arithmetic), -1 if neither is valid (then *c = defaults, *seq = 0). */
 int      cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq);
 /* Where a save goes when no slot is known to be in use: 0 or 1, the slot other than the newest
  * valid one, and *next = its seq + 1 (slot 0 and seq 1 if neither is valid). */
 int      cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next);
-/* Named settings for console and web: "writers", "rs485_baud", "rs485_format" (8N1 8E1 8O1
+/* Named settings for console and web: "writers", "line" (rs485 rs232), "rs485_baud", "rs485_format" (8N1 8E1 8O1
  * 8N2), "rs485_timeout_ms", "rs485_turn_ms", "mbtcp_port", "http_port", "module_baud",
  * "wifi_ssid", "wifi_pass", "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass",
  * "mqtt_prefix", "poll_s", "poll_unit". writers text: comma-separated addresses or a.b.c.d/nn subnets,
