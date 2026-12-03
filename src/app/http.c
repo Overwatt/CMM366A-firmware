@@ -117,7 +117,7 @@ bool http_form_get(const http_req_t *r, const char *name, char *out, size_t outl
     out[0] = 0;
     size_t nl = strlen(name);
     const uint8_t *p = r->buf + r->body_off, *end = p + r->body_len;
-    while (p < end) {
+    for (;;) {
         const uint8_t *q = p;
         while (q < end && *q != '&') q++;
         const uint8_t *eq = p;
@@ -132,12 +132,13 @@ bool http_form_get(const http_req_t *r, const char *name, char *out, size_t outl
                     if (q - s < 3 || (h = hexval(s[1])) < 0 || (l = hexval(s[2])) < 0) { out[0] = 0; return false; }
                     c = h * 16 + l; s += 2;
                 }
-                if (o + 1 >= outlen) { out[0] = 0; return false; }
+                if (c == 0 || o + 1 >= outlen) { out[0] = 0; return false; }
                 out[o++] = (char)c;
             }
             out[o] = 0;
             return true;
         }
+        if (q >= end) break;
         p = q + 1;
     }
     return false;
@@ -156,6 +157,12 @@ static const char *reason(int code)
     case 429: return "Too Many Requests";
     default:  return "Internal Server Error";
     }
+}
+
+static bool known_code(int code)
+{
+    return code == 200 || code == 400 || code == 403 || code == 404 || code == 405 || code == 409 ||
+           code == 413 || code == 429;
 }
 
 /* Headers plus (when body_copy) the body, into out. Returns 0 if it does not fit. */
@@ -202,7 +209,7 @@ size_t http_respond(const http_app_t *app, const http_req_t *r, char *out, size_
         *body = app->page; *body_len = app->page_len;
         return n;
     } else if (strcmp(r->path, "/api/status") == 0 || strcmp(r->path, "/api/settings") == 0) {
-        bool st = r->path[5] == 's' && r->path[6] == 't';
+        bool st = strcmp(r->path, "/api/status") == 0;
         if (get) {
             if (st) app->status_json(app->ctx, scratch, sizeof scratch);
             else    app->settings_json(app->ctx, scratch, sizeof scratch);
@@ -218,5 +225,7 @@ size_t http_respond(const http_app_t *app, const http_req_t *r, char *out, size_
         return json_reply(out, outlen, 404, "{\"ok\":false,\"error\":\"not found\"}");
     }
     scratch[sizeof scratch - 1] = 0;
+    if (!known_code(code) || strlen(scratch) == sizeof scratch - 1)   /* odd code, or a reply that may be cut */
+        return json_reply(out, outlen, 500, "{\"ok\":false,\"error\":\"internal error\"}");
     return json_reply(out, outlen, code, scratch);
 }

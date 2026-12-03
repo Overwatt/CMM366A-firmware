@@ -64,6 +64,36 @@ int main(void)
     auth_hash(SALT_A, "same password", hc);
     assert(memcmp(ha, hc, 32) == 0);
 
+    /* tick clears an expired lock, so a later check works */
+    memset(&g, 0, sizeof g);
+    t = 5000;
+    for (int i = 0; i < 5; i++) assert(auth_check(&g, salt, hash, "wrongwrong", t) == AUTH_BAD);
+    auth_tick(&g, t + 30000);
+    assert(g.fails == 5);                                  /* still locked */
+    auth_tick(&g, t + 60000);
+    assert(g.fails == 0 && g.locked_until == 0);
+    assert(auth_check(&g, salt, hash, "correct horse", t + 60001) == AUTH_GOOD);
+
+    /* ticking every 10 s across the wrap: unlocks once, stays unlocked (no re-lock after ~24.8 days) */
+    memset(&g, 0, sizeof g);
+    uint32_t t0 = 0xFFFFFFFFu - 30000u, now = t0;
+    for (int i = 0; i < 5; i++) assert(auth_check(&g, salt, hash, "wrongwrong", now) == AUTH_BAD);
+    int unlocked_at = -1;
+    for (int i = 1; i <= 100; i++) {
+        now = t0 + (uint32_t)i * 10000u;
+        auth_tick(&g, now);
+        if (unlocked_at < 0 && g.fails == 0) unlocked_at = i;
+        if (unlocked_at >= 0) assert(g.fails == 0);
+    }
+    assert(unlocked_at == 6);
+    now = t0 + 0x80000000u + 5000u;                         /* far later: still not locked */
+    assert(auth_check(&g, salt, hash, "correct horse", now) == AUTH_GOOD);
+
+    /* check itself expires an old lock (no tick) */
+    memset(&g, 0, sizeof g);
+    for (int i = 0; i < 5; i++) assert(auth_check(&g, salt, hash, "wrongwrong", 1000) == AUTH_BAD);
+    assert(auth_check(&g, salt, hash, "correct horse", 1000 + 61000) == AUTH_GOOD);
+
     puts("auth: ok");
     return 0;
 }

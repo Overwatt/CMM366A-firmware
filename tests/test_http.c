@@ -19,8 +19,10 @@ static int post_settings(void *c, const http_req_t *r, char *o, size_t n)
     snprintf(o, n, "{\"ok\":true,\"x\":\"%s\"}", v); return 200;
 }
 static int post_password(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; snprintf(o, n, "{\"ok\":false}"); return 429; }
-static int big_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; memset(o, 'a', n - 1); o[n - 1] = 0; return 200; }
+static int big_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; (void)n; memset(o, 'a', 1500); o[1500] = 0; return 200; }
 
+static int odd_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; snprintf(o, n, "{}"); return 418; }
+static int full_post(void *c, const http_req_t *r, char *o, size_t n) { (void)c; (void)r; memset(o, 'a', n - 1); o[n - 1] = 0; return 200; }
 static const uint8_t PAGE[5] = {0x1f, 0x8b, 8, 0, 9};
 static const http_app_t APP = { status_json, settings_json, post_settings, post_password, PAGE, sizeof PAGE, 0 };
 
@@ -77,7 +79,17 @@ int main(void)
     assert(parse(&r, "POST /api/settings HTTP/1.1\r\nContent-Length: 5\r\n\r\nx=%41") == HTTP_READY);
     assert(http_form_get(&r, "x", v, sizeof v) && !strcmp(v, "A"));
 
+    /* %00 would end the string early: refused */
+    assert(parse(&r, "POST /api/settings HTTP/1.1\r\nContent-Length: 5\r\n\r\nx=a%00") == HTTP_READY);
+    assert(!http_form_get(&r, "x", v, sizeof v));
+
+    /* a GET with a Content-Length has its body honoured */
+    assert(parse(&r, "GET /api/status HTTP/1.1\r\nContent-Length: 3\r\n\r\nx=") == HTTP_MORE);
+    assert(http_req_feed(&r, (const uint8_t *)"7", 1) == HTTP_READY);
+    assert(r.body_len == 3 && http_form_get(&r, "x", v, sizeof v) && !strcmp(v, "7"));
+
     /* bad requests */
+    assert(parse(&r, "POST /x HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na") == HTTP_BAD);   /* duplicate */
     assert(parse(&r, "POST /api/settings HTTP/1.1\r\nHost: a\r\n\r\nx=1") == HTTP_BAD);   /* no Content-Length */
     assert(parse(&r, "POST /x HTTP/1.1\r\nContent-Length: 1x\r\n\r\n") == HTTP_BAD);
     assert(parse(&r, "POST /x HTTP/1.1\r\nContent-Length: 2049\r\n\r\n") == HTTP_BAD);
@@ -90,6 +102,12 @@ int main(void)
     assert(parse(&r, longp) == HTTP_BAD);                                                  /* 64 char path */
     strcpy(longp, "GET /"); memset(longp + 5, 'a', 62); strcpy(longp + 67, " HTTP/1.1\r\n\r\n");
     assert(parse(&r, longp) == HTTP_READY && strlen(r.path) == 63);
+
+    /* the path limit applies to the raw token, query included: a 64-char token with ?query is BAD, 63 is fine */
+    strcpy(longp, "GET /"); memset(longp + 5, 'a', 56); strcpy(longp + 61, "?q=1234 HTTP/1.1\r\n\r\n");
+    assert(parse(&r, longp) == HTTP_BAD);
+    strcpy(longp, "GET /"); memset(longp + 5, 'a', 56); strcpy(longp + 61, "?q=123 HTTP/1.1\r\n\r\n");
+    assert(parse(&r, longp) == HTTP_READY && strlen(r.path) == 57);
 
     /* too big */
     static char big[3001];
@@ -137,6 +155,22 @@ int main(void)
     http_req_init(&r); http_req_feed(&r, (const uint8_t *)big, 3000);
     http_respond(&APP, &r, out, sizeof out, &body, &bl);
     expect_prefix("HTTP/1.1 413 Payload Too Large\r\n"); has("Content-Length: ");
+
+    /* a request still incomplete gets a 400 (documented behaviour) */
+    parse(&r, "POST /api/settings HTTP/1.1\r\nContent-Length: 9\r\n\r\nx=1");
+    assert(r.state == HTTP_MORE);
+    http_respond(&APP, &r, out, sizeof out, &body, &bl);
+    expect_prefix("HTTP/1.1 400 Bad Request\r\n");
+
+    /* callback codes outside the list become a plain 500, and a callback that filled the scratch
+     * buffer to its last byte (possibly cut short) also gets a 500 */
+    http_app_t app3 = APP; app3.post_settings = odd_post;
+    http_req_t q; parse(&q, "POST /api/settings HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+    http_respond(&app3, &q, out, sizeof out, &body, &bl);
+    expect_prefix("HTTP/1.1 500 Internal Server Error\r\n");
+    app3.post_settings = full_post;
+    http_respond(&app3, &q, out, sizeof out, &body, &bl);
+    expect_prefix("HTTP/1.1 500 Internal Server Error\r\n"); assert(!strstr(out, "aaaa"));
 
     /* out too small for headers + body -> 500 with a short body, never truncated */
     http_app_t app2 = APP; app2.post_settings = big_post;

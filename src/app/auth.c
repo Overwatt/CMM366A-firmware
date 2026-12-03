@@ -7,6 +7,13 @@
 #define AUTH_MAX_FAILS 5
 #define AUTH_LOCK_MS   60000u
 
+/* memset the compiler may not drop. */
+static void wipe(void *p, size_t n)
+{
+    volatile uint8_t *v = p;
+    while (n--) *v++ = 0;
+}
+
 void auth_hash(const uint8_t salt[16], const char *password, uint8_t out[32])
 {
     uint8_t key[32], h[32], next[32];
@@ -22,10 +29,10 @@ void auth_hash(const uint8_t salt[16], const char *password, uint8_t out[32])
         memcpy(h, next, 32);
         for (int j = 0; j < 32; j++) out[j] ^= h[j];
     }
-    memset(&s, 0, sizeof s);
-    memset(key, 0, sizeof key);
-    memset(h, 0, sizeof h);
-    memset(next, 0, sizeof next);
+    wipe(&s, sizeof s);
+    wipe(key, sizeof key);
+    wipe(h, sizeof h);
+    wipe(next, sizeof next);
 }
 
 bool auth_is_set(const uint8_t hash[32])
@@ -39,23 +46,29 @@ bool auth_make(const char *password, const uint8_t salt[16], uint8_t salt_out[16
 {
     size_t n = strlen(password);
     if (n < AUTH_MIN_LEN || n > AUTH_MAX_LEN) return false;
-    memcpy(salt_out, salt, 16);
+    memmove(salt_out, salt, 16);
     auth_hash(salt_out, password, hash_out);
     return true;
+}
+
+void auth_tick(auth_guard_t *g, uint32_t now_ms)
+{
+    if (g->fails >= AUTH_MAX_FAILS && (int32_t)(now_ms - g->locked_until) >= 0) {
+        g->fails = 0;
+        g->locked_until = 0;
+    }
 }
 
 auth_result_t auth_check(auth_guard_t *g, const uint8_t salt[16], const uint8_t hash[32],
                          const char *password, uint32_t now_ms)
 {
     if (!auth_is_set(hash)) return AUTH_NOT_SET;
-    if (g->fails >= AUTH_MAX_FAILS) {
-        if ((int32_t)(now_ms - g->locked_until) < 0) return AUTH_LOCKED;
-        g->fails = 0;                          /* the lock has run out */
-    }
+    auth_tick(g, now_ms);                      /* an expired lock is cleared first */
+    if (g->fails >= AUTH_MAX_FAILS) return AUTH_LOCKED;
     uint8_t h[32];
     auth_hash(salt, password, h);
     int ok = ct_equal(h, hash, 32);
-    memset(h, 0, sizeof h);
+    wipe(h, sizeof h);
     if (ok) { g->fails = 0; return AUTH_GOOD; }
     if (++g->fails >= AUTH_MAX_FAILS) g->locked_until = now_ms + AUTH_LOCK_MS;
     return AUTH_BAD;

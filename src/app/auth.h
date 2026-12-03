@@ -15,4 +15,7 @@ typedef enum { AUTH_GOOD, AUTH_BAD, AUTH_LOCKED, AUTH_NOT_SET } auth_result_t;
 /* 5 bad in a row -> AUTH_LOCKED for 60 s (no hash computed while locked); a good one resets. */
 auth_result_t auth_check(auth_guard_t *g, const uint8_t salt[16], const uint8_t hash[32],
                          const char *password, uint32_t now_ms);
+/* Call every main-loop pass: clears an expired lockout so it cannot read as locked again
+ * when the millisecond counter has wrapped half a range later. */
+void auth_tick(auth_guard_t *g, uint32_t now_ms);
 #endif
