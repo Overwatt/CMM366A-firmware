@@ -7,14 +7,17 @@
 #define PAYLOAD_V1  (33 + 65 + 16 + 32 + 4 + ACL_MAX * 6 + 4 + 1 + 2 + 2 + 2 + 2 + 4)
 #define PAYLOAD_V2  (PAYLOAD_V1 + 65 + 2 + 65 + 65 + 33 + 2 + 1)
 #define PAYLOAD_V3  (PAYLOAD_V2 + 1)
+#define PAYLOAD_V4  (PAYLOAD_V3 + 1)
 #define HDR_LEN     12
 _Static_assert(PAYLOAD_V1 == 215, "project 1's slots");
 _Static_assert(PAYLOAD_V2 == 448, "project 2's slots");
-_Static_assert(HDR_LEN + PAYLOAD_V3 + 4 <= CFG_SLOT_SIZE, "a version 3 slot fits");
+_Static_assert(PAYLOAD_V3 == 449, "the RS232 option's slots");
+_Static_assert(HDR_LEN + PAYLOAD_V4 + 4 <= CFG_SLOT_SIZE, "a version 4 slot fits");
 
 static const uint32_t bauds[] = { 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
 static const char *const formats[] = { "8N1", "8E1", "8O1", "8N2" };
 static const char *const lines[] = { "rs485", "rs232" };
+static const char *const relays[] = { "off", "on" };
 
 void cfg_defaults(cfg_t *c)
 {
@@ -25,6 +28,7 @@ void cfg_defaults(cfg_t *c)
     c->mqtt_port = 1883;
     strcpy(c->mqtt_prefix, "homeassistant");
     c->poll_s = 5; c->poll_unit = 1;
+    c->relay_control = CFG_RELAY_OFF;
 }
 
 /* NUL within the array, printable ASCII, no commas (the module's AT commands are comma-separated). */
@@ -88,7 +92,7 @@ bool cfg_valid(const cfg_t *c)
     for (uint32_t i = 0; i < c->writers.n; i++) if (!c->writers.e[i].write) return false;
     bool b = false;
     for (size_t i = 0; i < sizeof bauds / sizeof *bauds; i++) if (c->rs485_baud == bauds[i]) b = true;
-    if (!b || c->rs485_format > CFG_8N2 || c->line > CFG_LINE_RS232) return false;
+    if (!b || c->rs485_format > CFG_8N2 || c->line > CFG_LINE_RS232 || c->relay_control > CFG_RELAY_ON) return false;
     if (c->rs485_timeout_ms < 50 || c->rs485_timeout_ms > 5000 || c->rs485_turn_ms > 1000) return false;
     if (c->mbtcp_port == 0 || c->http_port == 0 || c->mbtcp_port == c->http_port) return false;
     if (c->module_baud != 115200 && c->module_baud != 460800) return false;
@@ -131,7 +135,7 @@ void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
 {
     memset(out, 0xFF, CFG_SLOT_SIZE);
     uint8_t *p = out;
-    p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_V3); p = put_u32(p, seq);
+    p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_V4); p = put_u32(p, seq);
     p = put_str(p, c->wifi_ssid, sizeof c->wifi_ssid);
     p = put_str(p, c->wifi_pass, sizeof c->wifi_pass);
     p = put_bytes(p, c->web_salt, sizeof c->web_salt);
@@ -149,7 +153,8 @@ void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
     p = put_str(p, c->mqtt_pass, sizeof c->mqtt_pass);
     p = put_str(p, c->mqtt_prefix, sizeof c->mqtt_prefix);
     p = put_u16(p, c->poll_s); p = put_u8(p, c->poll_unit); p = put_u8(p, c->line);
-    put_u32(p, cfg_crc32(out, HDR_LEN + PAYLOAD_V3));
+    p = put_u8(p, c->relay_control);
+    put_u32(p, cfg_crc32(out, HDR_LEN + PAYLOAD_V4));
 }
 
 bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
@@ -162,7 +167,8 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
      * loses the slot). A later version's slot is read for the fields this firmware knows, the
      * rest ignored, as long as its CRC lies within the slot. */
     if (!((ver == 1 && len == PAYLOAD_V1) || (ver == 2 && len == PAYLOAD_V2) ||
-          (ver >= 3 && len >= PAYLOAD_V3 && HDR_LEN + (size_t)len + 4 <= CFG_SLOT_SIZE))) return false;
+          (ver >= 3 && len >= (ver == 3 ? PAYLOAD_V3 : PAYLOAD_V4) &&
+           HDR_LEN + (size_t)len + 4 <= CFG_SLOT_SIZE))) return false;
     uint32_t s = get_u32(&p);
     const uint8_t *q = in + HDR_LEN + len;
     if (get_u32(&q) != cfg_crc32(in, HDR_LEN + (size_t)len)) return false;
@@ -188,6 +194,7 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
         t.poll_s = get_u16(&p); t.poll_unit = get_u8(&p);
     }
     if (ver >= 3) t.line = get_u8(&p);
+    if (ver >= 4) t.relay_control = get_u8(&p);
     bool ok = cfg_valid(&t);
     if (ok) { *c = t; *seq = s; }
     wipe(&t, sizeof t);                 /* it held the WiFi and MQTT passwords */
@@ -318,6 +325,11 @@ static bool set_into(cfg_t *t, const char *name, const char *value, char *err, s
         for (i = 0; i < 2 && strcmp(value, lines[i]); i++) ;
         if (i == 2) return fail(err, errlen, "line: rs485 or rs232");
         t->line = (uint8_t)i;
+    } else if (!strcmp(name, "relay_control")) {
+        int i;
+        for (i = 0; i < 2 && strcmp(value, relays[i]); i++) ;
+        if (i == 2) return fail(err, errlen, "relay_control: off or on");
+        t->relay_control = (uint8_t)i;
     } else if (!strcmp(name, "wifi_ssid")) {
         if (!text_set(t->wifi_ssid, sizeof t->wifi_ssid, value, false, err, errlen)) return false;
     } else if (!strcmp(name, "wifi_pass")) {
@@ -400,6 +412,7 @@ void cfg_show(const cfg_t *c, void (*line)(void *ctx, const char *text), void *c
     snprintf(b, sizeof b, "rs485_format %s", c->rs485_format < 4 ? formats[c->rs485_format] : "?"); line(ctx, b);
     snprintf(b, sizeof b, "rs485_timeout_ms %u", c->rs485_timeout_ms); line(ctx, b);
     snprintf(b, sizeof b, "rs485_turn_ms %u", c->rs485_turn_ms); line(ctx, b);
+    snprintf(b, sizeof b, "relay_control %s", c->relay_control < 2 ? relays[c->relay_control] : "?"); line(ctx, b);
     snprintf(b, sizeof b, "mbtcp_port %u", c->mbtcp_port); line(ctx, b);
     snprintf(b, sizeof b, "http_port %u", c->http_port); line(ctx, b);
     snprintf(b, sizeof b, "module_baud %lu", (unsigned long)c->module_baud); line(ctx, b);
