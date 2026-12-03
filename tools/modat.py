@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Talk to the WiFi module (EMC3290, MXCHIP AT) through the bring-up console's bridge.
 
-usage: tools/modat.py [--log FILE] step [step ...]
+usage: tools/modat.py [--log FILE] [--baud N] step [step ...]
+
+--baud: the module's UART speed (default 115200; our firmware may have set 460800).
 
 Steps:
   +power            drive PB0 high (module on) and wait 2 s
@@ -49,7 +51,7 @@ def redact(b):
 
 
 class Module:
-    def __init__(self, log_path=None):
+    def __init__(self, log_path=None, baud=115200):
         port = console.find_port()
         if not port:
             sys.exit("no CMM366A console on USB")
@@ -57,6 +59,7 @@ class Module:
         self.t0 = time.monotonic()
         self.log = open(log_path, "ab") if log_path else None
         self.bridged = False
+        self.baud = baud
         console.read_until(self.fd, b"\x00", 0.2)
         os.write(self.fd, b"\r")
         console.read_until(self.fd, console.PROMPT, 2)
@@ -69,7 +72,7 @@ class Module:
     def bridge(self):
         if self.bridged:
             return
-        os.write(self.fd, b"bridge usart2 115200\r")
+        os.write(self.fd, f"bridge usart2 {self.baud}\r".encode())
         buf, _ = console.read_until(self.fd, b"Ctrl-] ends\r\n", 3)
         self.bridged = True
 
@@ -110,12 +113,16 @@ class Module:
 
 def main():
     args = sys.argv[1:]
-    log = None
-    if args[:1] == ["--log"]:
-        log, args = args[1], args[2:]
+    log, baud = None, 115200
+    while args[:1] in (["--log"], ["--baud"]) and len(args) > 1:
+        if args[0] == "--log":
+            log = args[1]
+        else:
+            baud = int(args[1])
+        args = args[2:]
     if not args:
         sys.exit(__doc__)
-    m = Module(log)
+    m = Module(log, baud)
     try:
         for step in args:
             if step == "+power":
