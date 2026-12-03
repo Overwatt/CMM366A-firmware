@@ -2,6 +2,7 @@
 #include "config.h"
 #include <stdio.h>
 #include <string.h>
+#include "wipe.h"
 
 #define PAYLOAD_LEN (33 + 65 + 16 + 32 + 4 + ACL_MAX * 6 + 4 + 1 + 2 + 2 + 2 + 2 + 4)
 #define HDR_LEN     12
@@ -133,6 +134,15 @@ int cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg
     if (vb) { *c = cb; *seq = sb; return 1; }
     cfg_defaults(c); *seq = 0;
     return -1;
+}
+
+int cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next)
+{
+    cfg_t c; uint32_t s;
+    int newest = cfg_pick(a, b, &c, &s);
+    wipe(&c, sizeof c);                 /* it held the WiFi password */
+    *next = newest < 0 ? 1 : s + 1;
+    return newest == 0 ? 1 : 0;
 }
 
 static bool fail(char *err, size_t n, const char *msg)

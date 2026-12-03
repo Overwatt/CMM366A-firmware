@@ -38,6 +38,9 @@ bool     cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq); /
 /* Both slots as read: 0 or 1 for the one used (higher seq wins; a seq wrap is fine with
  * serial-number arithmetic), -1 if neither is valid (then *c = defaults, *seq = 0). */
 int      cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq);
+/* Where a save goes when no slot is known to be in use: 0 or 1, the slot other than the newest
+ * valid one, and *next = its seq + 1 (slot 0 and seq 1 if neither is valid). */
+int      cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next);
 /* Named settings for console and web: "writers", "rs485_baud", "rs485_format" (8N1 8E1 8O1
  * 8N2), "rs485_timeout_ms", "rs485_turn_ms", "mbtcp_port", "http_port", "module_baud",
  * "wifi_ssid", "wifi_pass". writers text: comma-separated addresses or a.b.c.d/nn subnets,

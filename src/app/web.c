@@ -151,7 +151,9 @@ static int check(const http_req_t *r, char *out, size_t cap) {
 }
 
 static int save_and_apply(const cfg_t *t, char *out, size_t cap) {
-    if (!settings_save(t)) return fail(out, cap, 500, "Saving failed. The settings in use are unchanged.");
+    settings_save_t r = settings_save(t);
+    if (r == SETTINGS_SAVE_UNREAD) return fail(out, cap, 500, "Not saved: the settings memory could not be read. The settings in use are unchanged.");
+    if (r != SETTINGS_SAVED) return fail(out, cap, 500, "Saving failed. The settings in use are unchanged.");
     *w_cfg = *t;
     if (w_changed) w_changed();
     put(out, cap, 0, "{\"ok\":true}");

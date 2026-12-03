@@ -244,16 +244,24 @@ static void cmd_webpass(int argc, char **argv) {
 
 static void cmd_save(int argc, char **argv) {
     (void)argc; (void)argv;
-    if (!settings_save(&cfg)) { console_printf("save failed (the EEPROM write or its check); the previous settings are intact\r\n"); return; }
+    uint32_t t0 = board_ms();
+    settings_save_t r = settings_save(&cfg);
+    unsigned long ms = (unsigned long)(board_ms() - t0);
+    if (r == SETTINGS_SAVE_UNREAD) {
+        console_printf("not saved: the EEPROM couldn't be read, so the newest saved settings are unknown and could hide this save; nothing was written\r\n");
+        return;
+    }
+    if (r != SETTINGS_SAVED) { console_printf("save failed (the EEPROM write or its check); the previous settings are intact\r\n"); return; }
     dirty = false;
-    console_printf("saved (save %lu)\r\n", (unsigned long)settings_seq());
+    console_printf("saved (save %lu, %lu ms)\r\n", (unsigned long)settings_seq(), ms);
 }
 
 static void factory_done(const char *line) {
     if (!line || strcmp(line, "yes")) { console_printf("not erased\r\n"); return; }
-    if (!settings_erase()) { console_printf("erase failed\r\n"); return; }
-    console_printf("settings erased; restarting with defaults\r\n");
     uint32_t t0 = board_ms();
+    if (!settings_erase()) { console_printf("erase failed\r\n"); return; }
+    console_printf("settings erased (%lu ms); restarting with defaults\r\n", (unsigned long)(board_ms() - t0));
+    t0 = board_ms();
     while (board_ms() - t0 < 100) tud_task();
     board_reset();
 }

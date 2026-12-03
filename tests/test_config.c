@@ -91,6 +91,29 @@ static void test_pick(void)
     assert(cfg_pick(sa, sb, &r, &seq) == -1 && same(&r, &d));
 }
 
+/* Where a save goes when no slot is known to be in use: the slot other than the newest valid
+ * one, with its seq + 1, so the save can't be shadowed by an older slot at the next start. */
+static void test_save_slot(void)
+{
+    cfg_t a = sample(), r; uint32_t next, seq;
+    uint8_t sa[CFG_SLOT_SIZE], sb[CFG_SLOT_SIZE];
+    cfg_encode(&a, 10, sa); cfg_encode(&a, 11, sb);
+    assert(cfg_save_slot(sa, sb, &next) == 0 && next == 12);     /* B is newest: A gets 12 */
+    cfg_encode(&a, next, sa);
+    assert(cfg_pick(sa, sb, &r, &seq) == 0 && seq == 12);        /* ... and wins at the next start */
+    assert(cfg_save_slot(sa, sb, &next) == 1 && next == 13);
+    memset(sa, 0xFF, sizeof sa);                                 /* A erased, B valid */
+    assert(cfg_save_slot(sa, sb, &next) == 0 && next == 12);
+    memset(sb, 0xFF, sizeof sb);                                 /* neither valid: A, seq 1 */
+    assert(cfg_save_slot(sa, sb, &next) == 0 && next == 1);
+    cfg_encode(&a, 7, sa);                                       /* only A */
+    assert(cfg_save_slot(sa, sb, &next) == 1 && next == 8);
+    sa[40] ^= 1;                                                 /* A corrupt, B erased */
+    assert(cfg_save_slot(sa, sb, &next) == 0 && next == 1);
+    cfg_encode(&a, 0xFFFFFFFFu, sa); cfg_encode(&a, 0, sb);      /* across the wrap, B (0) is newer */
+    assert(cfg_save_slot(sa, sb, &next) == 0 && next == 1);
+}
+
 static void test_set(void)
 {
     cfg_t c; cfg_defaults(&c);
@@ -197,7 +220,7 @@ static void test_show(void)
 
 int main(void)
 {
-    test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick();
+    test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick(); test_save_slot();
     test_set(); test_no_stale_tail(); test_valid(); test_show();
     puts("OK");
     return 0;
