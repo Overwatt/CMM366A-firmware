@@ -328,6 +328,7 @@ def report():
         st = ret.get(base + "/state")
         if st is None:
             out.append("state: none retained")
+            bad.append("no retained state")
         else:
             try:
                 j = json.loads(st)
@@ -336,6 +337,9 @@ def report():
                     bad.append("state does not hold 110 values")
             except ValueError:
                 bad.append("state not JSON")
+        for k in ("status", "controller"):
+            if base + "/" + k not in ret:
+                bad.append("no retained " + k)
         out.append(f"status: {ret.get(base + '/status', b'none').decode(errors='replace')}")
         out.append(f"controller: {ret.get(base + '/controller', b'none').decode(errors='replace')}")
     if len(configs) != 111:
