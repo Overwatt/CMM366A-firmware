@@ -23,6 +23,7 @@ t modlog -Isrc/lib -Isrc/app tests/test_modlog.c src/app/modlog.c src/app/at.c s
 t blink  -Isrc/app tests/test_blink.c src/app/blink.c
 t hsc941 -Isrc/lib -Isrc/app tests/test_hsc941.c src/app/hsc941.c
 t poll   -Isrc/lib -Isrc/app tests/test_poll.c src/app/poll.c src/app/hsc941.c
+t mqtt_pkt -Isrc/lib -Isrc/app tests/test_mqtt_pkt.c src/app/mqtt_pkt.c
 # Safety (the spec): the CMM's own Modbus requests are poll's two reads. Only gateway.c calls
 # modbus_local, once; only main.c calls gateway_local, at most once (passing poll's requests).
 # Comments must not use either name followed by "(".
