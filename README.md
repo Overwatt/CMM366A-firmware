@@ -261,19 +261,19 @@ save brings the inputs' settings back too.
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
 at the end), so going back from a later firmware keeps the settings this one knows. The RS232
 firmware (settings version 3) is one: going back to it keeps the settings, and it ignores
-`relay_control` (it never drives the relay). The relay
-firmware (settings version 4) is another: going back to it keeps the settings, and it ignores
-`input1` and `input2`.
+`relay_control` (it never drives the relay). The relay firmware (settings version 4) is another:
+going back to it keeps the settings, and it ignores `input1` and `input2`.
 
 Older firmware doesn't know the relay. If `relay_control` is on, set it off and let the CMM
 reconnect to the broker before you go back: that removes the "CMM relay" switch from Home
 Assistant. Otherwise the switch stays on the broker, shown as available but doing nothing; clear
 `<prefix>/switch/<node>/relay/config` and `cmm366a/<node>/relay` with an MQTT tool.
 
-Older firmware doesn't know the inputs either. If `input1` or `input2` is on, set it off and
-let the CMM reconnect to the broker before you go back, or clear
-`<prefix>/binary_sensor/<node>/input1/config` and `cmm366a/<node>/input1` (and `input2`)
-afterwards.
+Older firmware doesn't know the inputs either. If `input1` or `input2` is on, set it off while
+the CMM is connected to the broker before you go back: its sensor goes from Home Assistant at
+once, no reconnect needed. Otherwise clear `<prefix>/binary_sensor/<node>/input1/config` (and
+`input2`'s) with an MQTT tool afterwards. Either way the last state stays retained on
+`cmm366a/<node>/input1` (and `input2`); clear it too if you want the broker clean.
 
 ## The LEDs
 

@@ -2,8 +2,9 @@
  * restart into the ROM bootloader (USB DFU). Pin facts are in NOTES.md ("Pin map").
  *
  * PC0 (the relay, active high, held low by a pull-down) is an input from reset until main
- * enables it, only while relay_control is on. PC8 (USB host 5 V, low = on) is driven high, off. PA6 and PA7 (the inputs, held high by
- * pull-ups on the board, low while their contact is closed to B-) are inputs, never driven. */
+ * enables it, only while relay_control is on. PC8 (USB host 5 V, low = on) is driven high, off.
+ * PA6 and PA7 (the inputs, held high by pull-ups on the board, low while their contact is
+ * closed to B-) are inputs, never driven. */
 #ifndef BOARD_H
 #define BOARD_H
 #include <stdbool.h>
