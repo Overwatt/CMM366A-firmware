@@ -2,17 +2,11 @@
  * five wrong tries in a row lock out checking for 60 s. Pure C, no hardware. */
 #include "auth.h"
 #include "sha256.h"
+#include "wipe.h"
 #include <string.h>
 
 #define AUTH_MAX_FAILS 5
 #define AUTH_LOCK_MS   60000u
-
-/* memset the compiler may not drop. */
-static void wipe(void *p, size_t n)
-{
-    volatile uint8_t *v = p;
-    while (n--) *v++ = 0;
-}
 
 void auth_hash(const uint8_t salt[16], const char *password, uint8_t out[32])
 {

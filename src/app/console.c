@@ -5,6 +5,7 @@
 #include <string.h>
 #include "tusb.h"
 #include "board.h"
+#include "wipe.h"
 
 static const console_cmd_t *app_cmds;
 static size_t app_n;
@@ -43,6 +44,7 @@ void console_printf(const char *fmt, ...) {
     if (n < 0) return;
     if ((size_t)n >= sizeof buf) n = sizeof buf - 1;
     console_write(buf, (size_t)n);
+    wipe(buf, (size_t)n + 1);                     /* it may have held a password (webpass new) */
 }
 
 void console_ask(const char *prompt, bool hidden, void (*done)(const char *line)) {
@@ -88,6 +90,7 @@ void console_poll(void) {
         if (ch == 0x03 && ask_done) {                     /* Ctrl-C ends a prompt */
             void (*done)(const char *) = ask_done;
             ask_done = NULL;
+            wipe(line, sizeof line);                      /* a half-typed password */
             len = 0;
             console_printf("^C\r\n");
             done(NULL);
@@ -105,11 +108,11 @@ void console_poll(void) {
             } else {
                 dispatch(line);
             }
-            memset(line, 0, sizeof line);             /* no password stays behind */
+            wipe(line, sizeof line);                  /* no password stays behind */
             len = 0;
             if (!ask_done) console_printf("> ");
         } else if (ch == 0x7F || ch == 0x08) {
-            if (len) { len--; console_printf("\b \b"); }
+            if (len) { line[--len] = 0; console_printf("\b \b"); }
         } else if (len < sizeof line - 1 && ch >= 0x20) {
             line[len++] = ch;
             console_write(ask_done && ask_hidden ? "*" : &ch, 1);

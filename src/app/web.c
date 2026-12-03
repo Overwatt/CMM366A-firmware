@@ -14,6 +14,7 @@
 #include "settings.h"
 #include "version.h"
 #include "web_page.h"
+#include "wipe.h"
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
@@ -138,7 +139,7 @@ static int check(const http_req_t *r, char *out, size_t cap) {
     char pw[AUTH_MAX_LEN + 2] = "";
     http_form_get(r, "password", pw, sizeof pw);
     auth_result_t a = auth_check(&guard, w_cfg->web_salt, w_cfg->web_hash, pw, now);
-    memset(pw, 0, sizeof pw);
+    wipe(pw, sizeof pw);
     if (a == AUTH_GOOD) return 0;
     if (a == AUTH_NOT_SET) return fail(out, cap, 409, "No web password is set. Set one over USB with webpass.");
     if (a == AUTH_LOCKED) {
@@ -171,12 +172,12 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         char v[ACL_TEXT], err[120];
         if (!http_form_get(r, names[i], v, sizeof v)) continue;
-        if (!cfg_set(&t, names[i], v, err, sizeof err)) { memset(&t, 0, sizeof t); return fail(out, cap, 400, err); }
+        if (!cfg_set(&t, names[i], v, err, sizeof err)) { wipe(&t, sizeof t); return fail(out, cap, 400, err); }
         any = true;
     }
-    if (!any) { memset(&t, 0, sizeof t); return fail(out, cap, 400, "Nothing to change."); }
+    if (!any) { wipe(&t, sizeof t); return fail(out, cap, 400, "Nothing to change."); }
     int code = save_and_apply(&t, out, cap);
-    memset(&t, 0, sizeof t);                            /* it held the WiFi password */
+    wipe(&t, sizeof t);                                 /* it held the WiFi password */
     return code;
 }
 
@@ -196,10 +197,10 @@ static int post_password(void *ctx, const http_req_t *r, char *out, size_t cap) 
         t = *w_cfg;
         if (!auth_make(a, salt, t.web_salt, t.web_hash)) code = fail(out, cap, 400, "A password has 8 to 64 characters.");
         else code = save_and_apply(&t, out, cap);
-        memset(&t, 0, sizeof t);
+        wipe(&t, sizeof t);
     }
-    memset(a, 0, sizeof a);
-    memset(b, 0, sizeof b);
+    wipe(a, sizeof a);                                  /* the new web password */
+    wipe(b, sizeof b);
     return code;
 }
 
@@ -239,7 +240,7 @@ void web_data(uint16_t rport, const uint8_t *d, size_t n, uint32_t now_ms) {
 void web_closed(uint16_t rport) {
     int i = find(rport);
     if (i >= 0) {
-        memset(&wc[i].req, 0, sizeof wc[i].req);              /* it may hold a password */
+        wipe(&wc[i].req, sizeof wc[i].req);                   /* it may hold a password */
         wc[i].used = false;
     }
 }
@@ -257,7 +258,7 @@ void web_poll(uint32_t now_ms) {
             }
             if (net_room(w_net) < REPLY_MAX + RESERVE) continue;   /* wait for room, so no reply is half built */
             size_t len = http_respond(&app, &wc[i].req, out, sizeof out, &wc[i].body, &wc[i].body_len);
-            memset(&wc[i].req.buf, 0, sizeof wc[i].req.buf);   /* the request may hold a password */
+            wipe(&wc[i].req.buf, sizeof wc[i].req.buf);        /* the request may hold a password */
             wc[i].answered = true;
             wc[i].off = 0;
             if (!net_send(w_net, wc[i].rport, (const uint8_t *)out, len)) { net_close(w_net, wc[i].rport); continue; }

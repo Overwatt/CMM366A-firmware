@@ -121,19 +121,23 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
     t.rs485_timeout_ms = get_u16(&p); t.rs485_turn_ms = get_u16(&p);
     t.mbtcp_port = get_u16(&p); t.http_port = get_u16(&p);
     t.module_baud = get_u32(&p);
-    if (!cfg_valid(&t)) return false;
-    *c = t; *seq = s;
-    return true;
+    bool ok = cfg_valid(&t);
+    if (ok) { *c = t; *seq = s; }
+    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    return ok;
 }
 
 int cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
 {
     cfg_t ca, cb; uint32_t sa = 0, sb = 0;
     bool va = cfg_decode(a, &ca, &sa), vb = cfg_decode(b, &cb, &sb);
-    if (va && (!vb || (int32_t)(sa - sb) >= 0)) { *c = ca; *seq = sa; return 0; }
-    if (vb) { *c = cb; *seq = sb; return 1; }
-    cfg_defaults(c); *seq = 0;
-    return -1;
+    int r = -1;
+    if (va && (!vb || (int32_t)(sa - sb) >= 0)) { *c = ca; *seq = sa; r = 0; }
+    else if (vb) { *c = cb; *seq = sb; r = 1; }
+    else { cfg_defaults(c); *seq = 0; }
+    wipe(&ca, sizeof ca);               /* they held the WiFi password */
+    wipe(&cb, sizeof cb);
+    return r;
 }
 
 int cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next)
@@ -210,38 +214,38 @@ static bool text_set(char *dst, size_t cap, const char *v, bool is_pass, char *e
     return true;
 }
 
-bool cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t errlen)
+/* cfg_set's work, on a copy. */
+static bool set_into(cfg_t *t, const char *name, const char *value, char *err, size_t errlen)
 {
-    cfg_t t = *c;
     uint32_t v;
     if (err && errlen) err[0] = 0;
     if (!name || !value) return fail(err, errlen, "missing name or value");
     if (!strcmp(name, "writers")) {
-        if (!writers_set(&t, value, err, errlen)) return false;
+        if (!writers_set(t, value, err, errlen)) return false;
     } else if (!strcmp(name, "rs485_format")) {
         int i;
         for (i = 0; i < 4 && strcmp(value, formats[i]); i++) ;
         if (i == 4) return fail(err, errlen, "rs485_format: one of 8N1 8E1 8O1 8N2");
-        t.rs485_format = (uint8_t)i;
+        t->rs485_format = (uint8_t)i;
     } else if (!strcmp(name, "wifi_ssid")) {
-        if (!text_set(t.wifi_ssid, sizeof t.wifi_ssid, value, false, err, errlen)) return false;
+        if (!text_set(t->wifi_ssid, sizeof t->wifi_ssid, value, false, err, errlen)) return false;
     } else if (!strcmp(name, "wifi_pass")) {
-        if (!text_set(t.wifi_pass, sizeof t.wifi_pass, value, true, err, errlen)) return false;
+        if (!text_set(t->wifi_pass, sizeof t->wifi_pass, value, true, err, errlen)) return false;
     } else {
         if (!strcmp(name, "rs485_baud") || !strcmp(name, "rs485_timeout_ms") || !strcmp(name, "rs485_turn_ms") ||
             !strcmp(name, "mbtcp_port") || !strcmp(name, "http_port") || !strcmp(name, "module_baud")) {
             if (!num(value, &v)) return fail(err, errlen, "expected a plain number");
             if (v > 0xFFFFFFFFu) return fail(err, errlen, "number too large");
-            if (!strcmp(name, "rs485_baud")) t.rs485_baud = v;
-            else if (!strcmp(name, "module_baud")) t.module_baud = v;
+            if (!strcmp(name, "rs485_baud")) t->rs485_baud = v;
+            else if (!strcmp(name, "module_baud")) t->module_baud = v;
             else if (v > 65535) return fail(err, errlen, "number too large (max 65535)");
-            else if (!strcmp(name, "rs485_timeout_ms")) t.rs485_timeout_ms = (uint16_t)v;
-            else if (!strcmp(name, "rs485_turn_ms")) t.rs485_turn_ms = (uint16_t)v;
-            else if (!strcmp(name, "mbtcp_port")) t.mbtcp_port = (uint16_t)v;
-            else t.http_port = (uint16_t)v;
+            else if (!strcmp(name, "rs485_timeout_ms")) t->rs485_timeout_ms = (uint16_t)v;
+            else if (!strcmp(name, "rs485_turn_ms")) t->rs485_turn_ms = (uint16_t)v;
+            else if (!strcmp(name, "mbtcp_port")) t->mbtcp_port = (uint16_t)v;
+            else t->http_port = (uint16_t)v;
         } else return fail(err, errlen, "unknown setting");
     }
-    if (!cfg_valid(&t)) {
+    if (!cfg_valid(t)) {
         if (!strcmp(name, "rs485_baud")) return fail(err, errlen, "rs485_baud: 1200 2400 4800 9600 19200 38400 57600 115200");
         if (!strcmp(name, "module_baud")) return fail(err, errlen, "module_baud: 115200 or 460800");
         if (!strcmp(name, "rs485_timeout_ms")) return fail(err, errlen, "rs485_timeout_ms: 50 to 5000");
@@ -250,8 +254,16 @@ bool cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t er
             return fail(err, errlen, "ports: 1 to 65535, and mbtcp_port and http_port must differ");
         return fail(err, errlen, "value not allowed");
     }
-    *c = t;
     return true;
+}
+
+bool cfg_set(cfg_t *c, const char *name, const char *value, char *err, size_t errlen)
+{
+    cfg_t t = *c;
+    bool ok = set_into(&t, name, value, err, errlen);
+    if (ok) *c = t;
+    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    return ok;
 }
 
 void cfg_writers_text(const cfg_t *c, char out[ACL_TEXT])

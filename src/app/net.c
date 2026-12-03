@@ -4,6 +4,7 @@
  * but a send's payload when the module prompts for it; net_poll acts on them and writes. */
 #include "net.h"
 #include "ip4.h"
+#include "wipe.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -74,6 +75,7 @@ static void command(net_t *n, uint8_t c, const char *fmt, ...)
     n->err_ok = !strncmp(b, "AT+CIPSTOP", 10) || !strncmp(b, "AT+MQTTAUTOSTART", 16);   /* the module may say no */
     b[k++] = '\r';
     n->io.write(n->io.ctx, (const uint8_t *)b, (size_t)k);   /* if refused: no answer, a restart */
+    wipe(b, sizeof b);                                         /* AT+WJAP= holds the WiFi password */
     n->cmd = c; n->result = R_NONE; n->got = false; n->prompted = false;
     n->t_cmd = n->now;
     n->cmd_ms = c == C_WJAP ? WJAP_MS : CMD_MS;

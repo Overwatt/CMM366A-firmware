@@ -16,6 +16,7 @@
 #include "web.h"
 #include "auth.h"
 #include "rng.h"
+#include "wipe.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -172,14 +173,14 @@ static void cmd_set(int argc, char **argv) {
 
 static char wifi_ssid[CFG_SSID_MAX + 1];
 static void wifi_pass_done(const char *line) {
-    if (!line) { memset(wifi_ssid, 0, sizeof wifi_ssid); console_printf("cancelled\r\n"); return; }
+    if (!line) { wipe(wifi_ssid, sizeof wifi_ssid); console_printf("cancelled\r\n"); return; }
     cfg_t t = cfg;
     char err[120];
     bool ok = cfg_set(&t, "wifi_ssid", wifi_ssid, err, sizeof err) && cfg_set(&t, "wifi_pass", line, err, sizeof err);
-    memset(wifi_ssid, 0, sizeof wifi_ssid);
-    if (!ok) { memset(&t, 0, sizeof t); console_printf("%s\r\n", err); return; }
+    wipe(wifi_ssid, sizeof wifi_ssid);
+    if (!ok) { wipe(&t, sizeof t); console_printf("%s\r\n", err); return; }
     cfg = t;
-    memset(&t, 0, sizeof t);
+    wipe(&t, sizeof t);
     dirty = true;
     apply();
     console_printf("ok (type save to keep it after a restart)\r\n");
@@ -197,18 +198,20 @@ static void cmd_wifi(int argc, char **argv) {
 
 /* webpass: asked twice, never echoed; webpass new: 16 random characters, shown once. */
 static char pw_first[AUTH_MAX_LEN + 1];
-static void webpass_set(const char *pw) {
+/* False (and the reason printed) if it wasn't set: then the old password, if any, stays. */
+static bool webpass_set(const char *pw) {
     uint8_t salt[16];
-    if (!rng_bytes(salt, sizeof salt)) { console_printf("the random number generator failed; nothing changed\r\n"); return; }
-    if (!auth_make(pw, salt, cfg.web_salt, cfg.web_hash)) { console_printf("a password has %d to %d characters\r\n", AUTH_MIN_LEN, AUTH_MAX_LEN); return; }
+    if (!rng_bytes(salt, sizeof salt)) { console_printf("the random number generator failed; nothing changed\r\n"); return false; }
+    if (!auth_make(pw, salt, cfg.web_salt, cfg.web_hash)) { console_printf("a password has %d to %d characters\r\n", AUTH_MIN_LEN, AUTH_MAX_LEN); return false; }
     dirty = true;
     console_printf("web password set (type save to keep it after a restart)\r\n");
+    return true;
 }
 static void webpass_second(const char *line) {
     if (!line) console_printf("cancelled\r\n");
     else if (strcmp(line, pw_first)) console_printf("the two differ; nothing changed\r\n");
     else webpass_set(line);
-    memset(pw_first, 0, sizeof pw_first);
+    wipe(pw_first, sizeof pw_first);
 }
 static void webpass_first(const char *line) {
     if (!line) { console_printf("cancelled\r\n"); return; }
@@ -222,13 +225,12 @@ static void cmd_webpass(int argc, char **argv) {
         static const char set[] = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* no 0/O, 1/l/I */
         uint8_t r[16];
         char pw[17];
-        if (!rng_bytes(r, sizeof r)) { console_printf("the random number generator failed; nothing changed\r\n"); return; }
+        if (!rng_bytes(r, sizeof r)) { wipe(r, sizeof r); console_printf("the random number generator failed; nothing changed\r\n"); return; }
         for (int i = 0; i < 16; i++) pw[i] = set[r[i] % (sizeof set - 1)];
         pw[16] = 0;
-        webpass_set(pw);
-        if (auth_is_set(cfg.web_hash)) console_printf("the new web password (shown only now): %s\r\n", pw);
-        memset(pw, 0, sizeof pw);
-        memset(r, 0, sizeof r);
+        if (webpass_set(pw)) console_printf("the new web password (shown only now): %s\r\n", pw);
+        wipe(pw, sizeof pw);
+        wipe(r, sizeof r);
         return;
     }
     if (argc >= 2 && !strcmp(argv[1], "off")) {
