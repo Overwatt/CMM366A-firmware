@@ -96,7 +96,7 @@ struct net {
     bool     err_ok;             /* an ERROR is an answer, not a failure (CIPSTOP, MQTTAUTOSTART) */
     bool     settle;             /* probe with AT before the next command */
     bool     quiet;              /* ... and send it no sooner than QUIET_MS after t_quiet */
-    uint32_t t_quiet;            /* when the last command that can stall the module was answered */
+    uint32_t t_quiet;            /* when the last server-level command that can stall it was answered */
     uint32_t t_cmd, cmd_ms;
     uint8_t  probes, answers;    /* AT probes sent and answered (OK or ERROR) */
     bool     probe_ok;
@@ -106,6 +106,7 @@ struct net {
     struct net_client cl[NET_CLIENTS];
     struct { uint16_t rport; uint8_t id, alt, tries; } stops[NET_CLIENTS];   /* alt: the id to try on ERROR */
     uint8_t  nstops;
+    bool     stopped;            /* the last of a stop and a piece was a stop: a queued piece goes next */
     /* sending: records of rport (2), length (2), bytes; oldest first */
     uint8_t  q[NET_TXBUF];
     size_t   qn;

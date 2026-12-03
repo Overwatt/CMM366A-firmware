@@ -14,7 +14,8 @@
 #define PROBE_MS         300        /* AT probes this far apart */
 #define PROBE_FAILS      10         /* unanswered at one speed: try the other; twice that: restart */
 #define SETTLE_MS        5000       /* probing after a command that can stall the module */
-#define QUIET_MS         1000       /* ... and no other command until this long after its answer */
+#define QUIET_MS         1000       /* ... and, for a server-level one (not a client's CIPSTOP), no
+                                       other command until this long after its answer */
 #define CMD_MS           5000       /* a command or send with no answer this long: restart at once */
 #define WJAP_MS          15000      /* ... AT+WJAP= this long */
 #define FAILS_MAX        3          /* commands answered ERROR in a row → restart */
@@ -294,7 +295,8 @@ static void done(net_t *n, int r)
     uint8_t c = n->cmd;
     bool ok = r == R_OK || (r == R_ERROR && n->err_ok);
     n->cmd = C_NONE;
-    if (n->settle_after) { n->settle = n->quiet = true; n->t_quiet = n->now; }
+    if (n->settle_after) n->settle = true;
+    if (n->settle_after && c != C_STOPCLI) { n->quiet = true; n->t_quiet = n->now; }   /* server-level only */
     if (c == C_SEND) { sent(n, r); return; }
     if (ok) n->fails = 0;
     else {
@@ -433,7 +435,8 @@ static void up_next(net_t *n)
     if (n->now - n->t_up >= BACKOFF_RESET_MS) n->backoff_ms = OFF_MS;
     if (!n->piece_n && !n->qn) n->room_wait = false;                   /* nothing waits for room */
     if (n->piece_n) { if (uart_room(n, n->piece_n)) send_piece(n); return; }   /* a retry */
-    if (n->nstops) {
+    if (n->nstops && !(n->stopped && n->qn)) {                       /* after a stop, a piece's turn */
+        n->stopped = true;
         n->cmd_rport = n->stops[0].rport;
         command(n, C_STOPCLI, "AT+CIPSTOP=%u,%u", (unsigned)n->stops[0].id, (unsigned)n->stops[0].rport);
     } else if (n->now - n->t_poll >= RSSI_MS) {
@@ -444,6 +447,7 @@ static void up_next(net_t *n)
     } else if (n->qn && uart_room(n, get16(n->q + 2) < NET_PIECE ? get16(n->q + 2) : NET_PIECE)) {
         piece_take(n);
         send_piece(n);
+        n->stopped = false;
     }
 }
 

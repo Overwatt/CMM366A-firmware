@@ -306,15 +306,16 @@ static size_t evdatalen(int nth)                   /* bytes in the nth data even
     }
     return 0;
 }
-/* After a command that can stall the module, the next command but an AT probe goes 1 s after its
- * answer (which comes 1 ms after it here). */
+/* After a server-level command that can stall the module, the next command but an AT probe goes
+ * 1 s after its answer (which comes 1 ms after it here). A client's AT+CIPSTOP=<id>,<rport> isn't
+ * one. */
 static bool quiet_ok(void)
 {
-    static const char *const P[] = { "AT+CIPSTART", "AT+CIPSTOP", "AT+CIPAUTOCONN", "AT+WJAP=" };
+    static const char *const P[] = { "AT+CIPSTART", "AT+CIPSTOP", "AT+CIPAUTOCONN", "AT+WJAP=", "AT+UART" };
     for (int i = 0; i < F.ncmd; i++) {
         bool st = false;
-        for (size_t k = 0; k < 4; k++) st |= !strncmp(F.cmd[i], P[k], strlen(P[k]));
-        if (!st) continue;
+        for (size_t k = 0; k < 5; k++) st |= !strncmp(F.cmd[i], P[k], strlen(P[k]));
+        if (!st || (!strncmp(F.cmd[i], "AT+CIPSTOP", 10) && strchr(F.cmd[i], ','))) continue;
         for (int j = i + 1; j < F.ncmd; j++) {
             if (!strcmp(F.cmd[j], "AT") || F.cmd[j][0] == 'P') continue;
             if (F.cmd_t[j] - F.cmd_t[i] < 1001) { printf("too soon: %s, %s\n", F.cmd[i], F.cmd[j]); return false; }
@@ -1010,7 +1011,7 @@ static void t_stops(void)
     net_close(&net, 40002);
     CHECK(net_send(&net, 40001, MB, sizeof MB));
     run(2500);
-    EXPECT(cmds(0), "AT+CIPSTOP=1,40002|AT|AT+CIPSTOP=1,40002|AT|AT+CIPSEND=1,40001,12|P12");
+    EXPECT(cmds(0), "AT+CIPSTOP=1,40002|AT|AT+CIPSEND=1,40001,12|P12|AT+CIPSTOP=1,40002|AT");
     CHECK(st().cmd_errors == 1 && st().restarts == 0 && st().dropped == 0);
 
     up();                                              /* kind unknown: =1, then =2 twice */
@@ -1063,26 +1064,73 @@ static void t_stops(void)
     CHECK(count("AT+CIPSTOP") == 9 && st().dropped == 9 && st().clients == 0 && F.overlap == 0);
 }
 
-/* ---- fix 2.5: after a command that can stall the module, the next one (not a probe) waits until
- * 1 s after its answer, as well as for the probe's OK ---- */
+/* ---- fix 2.5, 3.1, 3.3: after a server-level command that can stall the module, the next command
+ * (not a probe) waits until 1 s after its answer as well as for the probe's OK; a client's close
+ * waits only for the probe ---- */
 static void t_quiet(void)
 {
-    up();
+    up();                                              /* an HTTP close, then a queued Modbus reply */
     mb_client(40001);
-    mb_client(40002);
-    rule_late("AT", OK, 1, 50);                        /* the probe after the CIPSTOP: OK 50 ms on */
-    net_close(&net, 40001);
-    CHECK(net_send(&net, 40002, MB, sizeof MB));
+    http_client(40002);
+    rule_late("AT", OK, 1, 50);                        /* the close's probe: OK 50 ms on */
+    net_close(&net, 40002);
+    CHECK(net_send(&net, 40001, MB, sizeof MB));
     run(1);
-    EXPECT(cmds(0), "AT+CIPSTOP=1,40001");
-    uint32_t t = F.cmd_t[0] + 1;                       /* its OK comes then */
+    EXPECT(cmds(0), "AT+CIPSTOP=2,40002");
     run(1);
-    EXPECT(cmds(0), "AT+CIPSTOP=1,40001|AT");
-    run(999);
-    CHECK(F.ncmd == 2);
-    run(2);
-    EXPECT(cmds(0), "AT+CIPSTOP=1,40001|AT|AT+CIPSEND=1,40002,12|P12");
-    CHECK(F.cmd_t[2] == t + 1000 && st().cmd_errors == 0 && F.overlap == 0);
+    EXPECT(cmds(0), "AT+CIPSTOP=2,40002|AT");
+    uint32_t t = F.cmd_t[1] + 50;                      /* the probe's OK comes then */
+    run(60);
+    EXPECT(cmds(0), "AT+CIPSTOP=2,40002|AT|AT+CIPSEND=1,40001,12|P12");
+    CHECK(F.cmd_t[2] == t && F.cmd_t[2] - F.cmd_t[0] < 100 && st().cmd_errors == 0 && F.overlap == 0);
+
+    reset(115200);                                     /* a server's stop: probe OK at +50, then 1 s from its OK */
+    rule("AT+CIPSTART=2*", ERR, 0, 1, 0);
+    start("TESTNET", 115200);
+    for (int k = 0; k < 10000 && !count("AT+CIPSTOP=2"); k++) run(1);
+    rule_late("AT", OK, 1, 50);
+    until_up(5000);
+    int i = find("AT+CIPSTOP=2");
+    EXPECT(cmds(i), "AT+CIPSTOP=2|AT|AT+CIPSTART=2,tcp_server,80|AT");
+    CHECK(F.cmd_t[i + 2] == F.cmd_t[i] + 1 + 1000 && quiet_ok());
+
+    reset(460800);                                     /* AT+UART answered ERROR: WEVENT 1 s after it */
+    F.keeps_speed = true;
+    rule("AT+UART=*", ERR, 0, 1, 0);
+    start("TESTNET", 115200);
+    until_up(15000);
+    i = find("AT+UART=115200,8,1,NONE,NONE");
+    EXPECT(cmds(i), "AT+UART=115200,8,1,NONE,NONE|" START_CMDS);
+    CHECK(F.cmd_t[i + 2] == F.cmd_t[i] + 1 + 1000 && quiet_ok());
+    CHECK(st().restarts == 0 && st().cmd_errors == 1 && evcount("power 0") == 0);
+}
+
+/* ---- fix 3.2: stops don't starve sends: a queued piece goes after at most one stop ---- */
+static void t_fair(void)
+{
+    up();                                              /* four to close, two replies queued: they alternate */
+    mb_client(40001);
+    CHECK(net_send(&net, 40001, MB, sizeof MB) && net_send(&net, 40001, MB, sizeof MB));
+    for (uint16_t p = 40003; p <= 40006; p++) { conn(p); sock(p, "\x01\x02\x03\x04", 4); }
+    run(50);
+    EXPECT(cmds(0), "AT+CIPSTOP=1,40003|AT|AT+CIPSEND=1,40001,12|P12|AT+CIPSTOP=1,40004|AT|"
+                    "AT+CIPSEND=1,40001,12|P12|AT+CIPSTOP=1,40005|AT|AT+CIPSTOP=1,40006|AT");
+    CHECK(st().dropped == 4 && st().cmd_errors == 0 && F.overlap == 0);
+
+    up();                                              /* a garbage client every 800 ms, a reply queued */
+    mb_client(40001);
+    int q = -1;
+    uint32_t tq = 0;
+    for (int k = 0; k < 25; k++) {
+        uint16_t p = (uint16_t)(40010 + k);
+        conn(p); sock(p, "\x01\x02\x03\x04", 4);
+        if (k == 3) { CHECK(net_send(&net, 40001, MB, sizeof MB)); q = F.ncmd; tq = now - T0; }
+        run(800);
+    }
+    int i = find("AT+CIPSEND=1,40001,12"), n = 0;
+    for (int k = q; k < i; k++) n += !strncmp(F.cmd[k], "AT+CIPSTOP", 10);
+    CHECK(i >= q && n <= 1 && F.cmd_t[i] - tq < 10 && exact("P12") == 1);
+    CHECK(count("AT+CIPSTOP") == 25 && st().dropped == 25 && st().clients == 1);
 }
 
 /* ---- 11: station down: clients closed, poll WJAPS, servers reopened on UP ---- */
@@ -1186,6 +1234,7 @@ int main(void)
     t_failures();
     t_stops();
     t_quiet();
+    t_fair();
     t_station_down();
     t_no_ssid();
     t_parser_guard();
