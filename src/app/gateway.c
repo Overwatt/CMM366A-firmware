@@ -4,7 +4,7 @@
 #include <string.h>
 #include "acl.h"
 #include "uart.h"
-_Static_assert(CFG_LINE_RS485 == LINE_RS485 && CFG_LINE_RS232 == LINE_RS232, "config.h's and uart.h's port numbers");
+_Static_assert((int)CFG_LINE_RS485 == (int)LINE_RS485 && (int)CFG_LINE_RS232 == (int)LINE_RS232, "config.h's and uart.h's port numbers");
 
 static modbus_t mb;
 static net_t *gw_net;
