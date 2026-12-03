@@ -219,6 +219,18 @@ The raw log is in the gitignored dumps/module-spike/.
 - Module UART speed: USART2 runs from APB1 (30 MHz). 460800 gives 0.2 % baud error; 921600
   gives 1.4 %. So 460800 is the fastest clean speed.
 
+Seen later that night with our own firmware driving the module (`net`):
+
+- **`AT+MQTTAUTOSTART=0` answers ERROR on this module**, every time. The firmware accepts that
+  ERROR, as it does CIPSTOP's.
+- **With 6 Modbus TCP clients connecting at once, the 6th's request never arrived:** its
+  CONNECTED came, then nothing until it gave up and its CLOSED came (seen twice). The gateway
+  takes 4; it closed the 5th as designed. So a 6th client times out rather than being refused.
+- **A browser's request (about 500 bytes with its headers) comes in one SOCKET event.** curl's
+  is under 100 bytes. Anything that holds a client's first bytes must take a whole event.
+- The module echoes every command line, the WiFi password in `AT+WJAP=` included. The console's
+  `modlog` hides those lines; nothing else may log the module's bytes.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
@@ -306,9 +318,8 @@ of a public repo. Which firmware the module actually runs is unknown until we as
 
 ## Still unknown
 
-- Which EMC3290 pins the STM32 uses (UART? which USART?), and the AT dialect.
-- RDP level, an SWD header, BOOT0, an external watchdog.
-- The pin map.
-- How the PC software talks over USB (HID, CDC or mass storage), and whether firmware updates
-  use the same path.
-- The cloud protocol on port 91.
+- Whether the module keeps its TCP servers across a WiFi drop (`STATION_DOWN` then `UP`).
+  The firmware restarts them to be safe.
+- Whether `AT+WJAP=<ssid>,` (empty key) joins an open network.
+- What the RS232 and LINK ports carry (later projects).
+- How stock's PC software talks over USB, and the cloud protocol on port 91 (not needed now).
