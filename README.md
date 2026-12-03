@@ -100,6 +100,16 @@ list, or changing the password, asks for the web password; after 5 wrong ones, s
 refused for 60 s. The WiFi network is set over USB only, so a mistake on the page can't take the
 board off the network. The page is plain HTTP: change the password from a network you trust.
 
+## The LEDs
+
+| LED | Meaning |
+|---|---|
+| POWER/ALARM | green while running; red instead when the controller hasn't answered the last 3 requests |
+| RS485 | a short flash for each reply from the controller; lit steady while POWER/ALARM is red |
+| WIFI | lit once joined and serving; blinking while the module starts or joins; off with no network set |
+| LINK | lit while a Modbus TCP client is connected |
+| USB, RS232 | off (not used yet) |
+
 ## Tools
 
 All Python standard library only:
