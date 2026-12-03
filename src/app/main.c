@@ -551,7 +551,7 @@ int main(void) {
     gateway_local_handler(poll_done);
     ha_init(&ha, node, cfg.mqtt_prefix);
     mqtt_apply();
-    web_init(&net, &cfg, &mq, &pl, &ha, &rl, web_changed, relay_switch);
+    web_init(&net, &cfg, &mq, &pl, &ha, &rl, &inp, web_changed, relay_switch);
 
     RCC->AHB2ENR |= RCC_AHB2ENR_OTGFSEN;
     (void)RCC->AHB2ENR;
