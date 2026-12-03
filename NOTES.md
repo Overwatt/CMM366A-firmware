@@ -151,9 +151,9 @@ driven low.
 | **PC6/PC7** | **RS485 port: USART6 TX/RX** | certain: the Mac's USB-RS485 adapter ↔ the board both ways; Modbus RTU reads round-trip at 9600 with good CRCs, up to 255-byte replies |
 | **PB12** | **RS485 direction, active low: low = transmit** (idles high on a pull-up = receive). The receiver is off while transmitting, so there is no echo | certain: the Mac gets the board's lines only while PB12 is low; PC5 and 30 other pins at either level do nothing |
 | PB13-PB15 | USB host port (type A) on OTG HS with its FS PHY: VBUS, DM, DP | likely: PB13 follows the PC8 5 V switch |
-| PA9/PA10 | OTG FS VBUS sense / ID, or USART1 (see the UART row) | guess (held high with USB plugged in) |
 | PB2 | BOOT1 (pulled down) | likely |
-| PB10/PB11, PA9/PA10? | the other two UARTs: RS232 and LINK | guess. PC10/PC11 turned out to be LEDs, so USART3 (PB10/PB11) is the likely one; for the other, USART1 on PA9/PA10 (idle high, like a transceiver's) or on PB6/PB7. Which is which not known |
+| **PB10/PB11** | **RS232: USART3 TX/RX** (PB10 TX to terminal 12, terminal 11 to PB11 RX) | certain: with a jumper on terminals 11-12, `loop usart3` gets its marker back at 9600 and 115200; nothing without the jumper (2026-12-03) |
+| PA9/PA10? | **LINK: probably USART1 TX/RX** | likely: the only other UART pair with both pins held high (usart1b PB6/PB7 and uart4 PA0/PA1 have a floating pin, and gave no loopback with the RS232 jumper). PA10 can't be OTG ID: a type-B port has no ID pin. Not yet driven: first confirm PA9 isn't the USB 5 V sense line (about 3.3 V on pin 42, not 5 V) |
 | **PB8/PB9** | **I2C (SCL/SDA) to an EEPROM at 0x50** (24Cxx); no RTC chip on the bus, so the clock is the STM32's own RTC on the CR2032 | certain for the ACK at 0x50 |
 | PA5/PA6/PA7 | no SPI flash answered the JEDEC ID (CS tried: PA4, PC4, PB6, PA8, PC9) | tested |
 
