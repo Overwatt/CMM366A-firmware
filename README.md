@@ -27,6 +27,8 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
 - **The relay (PC0) is driven only while `relay_control` is on,** and it is off after every
   start. With `relay_control off` (the default) the firmware never drives it. The USB host
   port's 5 V (PC8) stays off.
+- **The inputs (PA6, PA7) are read only.** The firmware never drives them, and they change
+  nothing but what it reports: not the relay, not the controller's line.
 - **One serial port at a time.** With `line rs232`, the RS485 transceiver is held in receive and
   the firmware never drives the RS485 bus. With `line rs485` (the default), the RS232 port is
   never driven.
@@ -93,12 +95,13 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
    router (DHCP reservation).
 5. Optional: `mqtt` (see [MQTT and Home Assistant](#mqtt-and-home-assistant)). Then `save`.
 
-Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent and heard, MQTT,
-the last restart's cause), `show` (the settings, never the passwords), `set <name> <value>`
-(`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`,
-`mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`,
-`poll_s`, `poll_unit`, `relay_control`), `mqtt`, `mqtt off`, `relay on`, `relay off` (see
-[The relay](#the-relay)), `save`, `factory` (erase the settings), `reset`, `dfu`, `help`.
+Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent and heard, the
+inputs, MQTT, the last restart's cause), `show` (the settings, never the passwords),
+`set <name> <value>` (`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`,
+`rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`,
+`mqtt_user`, `mqtt_prefix`, `poll_s`, `poll_unit`, `relay_control`, `input1`, `input2`),
+`mqtt`, `mqtt off`, `relay on`, `relay off` (see [The relay](#the-relay)), `save`, `factory`
+(erase the settings), `reset`, `dfu`, `help`.
 
 `line` chooses the controller's port: `rs485` (terminals 8 B(-), 9 A(+), 10 SCR; the default) or
 `rs232` (terminals 11 RX, 12 TX, 13 GND). The four `rs485_*` settings (speed, format, reply
@@ -120,11 +123,11 @@ passes on only about 5 clients per port: a 6th connects but its requests never a
 ## The page
 
 `http://<board>/` shows the gateway's state: the Modbus TCP clients and counters, the controller
-line (its port, RS485 or RS232, and its settings), the WiFi signal, the relay. Anyone on the LAN
-can read it. Saving settings, switching the relay or changing the password asks for the web
-password; after 5 wrong ones, saving is refused for 60 s. The WiFi network is set over USB only,
-so a mistake on the page can't take the board off the network. The page is plain HTTP: change
-the password from a network you trust.
+line (its port, RS485 or RS232, and its settings), the WiFi signal, the relay, the inputs.
+Anyone on the LAN can read it. Saving settings, switching the relay or changing the password
+asks for the web password; after 5 wrong ones, saving is refused for 60 s. The WiFi network is
+set over USB only, so a mistake on the page can't take the board off the network. The page is
+plain HTTP: change the password from a network you trust.
 
 The MQTT station shows the session's state, the broker, messages published, Home Assistant's
 discovery progress, the controller link and the last good poll; its settings set the broker,
@@ -153,12 +156,14 @@ the same across restarts and settings resets):
 | `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
 | `…/relay` | yes | `ON` or `OFF`, while `relay_control` is on: the relay's state |
 | `…/relay/set` | (subscribed) | `ON` or `OFF`, while `relay_control` is on: switches the relay |
+| `…/input1`, `…/input2` | yes | `ON` or `OFF`, while that input is on: active or not |
 
 Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), and the
-relay's switch to `<prefix>/switch/<node>/relay/config` while `relay_control` is on, retained,
-after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about
-38 KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities
-(112 with the relay's switch).
+relay's switch to `<prefix>/switch/<node>/relay/config` while `relay_control` is on, and each
+input in use to `<prefix>/binary_sensor/<node>/input1/config` (or `input2`), retained, after
+every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 38 KB, a
+few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities (one
+more with the relay's switch, and one for each input in use).
 The 24 core ones are enabled: the voltages, currents, frequency, power and load, the engine's
 temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy, the
 common alarm, warning and shutdown, on load, and the three mode indicators (auto, manual, stop).
@@ -215,9 +220,30 @@ the relay and refuses every command.
   on your broker can switch the relay. Turning `relay_control` off removes the switch.
 - A lost broker or WiFi, or the controller going offline, leaves the relay as it is.
 
+## The inputs
+
+The two dry-contact inputs, terminals 3 (INPUT1) and 4 (INPUT2), are active when connected to
+terminal 1 (B-) through a switch or a relay contact: put no voltage on them. Each has a
+setting, `input1` and `input2`:
+
+- `off` (the default): not used. Home Assistant gets nothing; the page and `status` still show
+  the contact, for checking the wiring.
+- `closed`: active while the contact is closed.
+- `open`: active while it is open.
+
+Set them with `set input1 closed` (then `save`) or on the page's Inputs station. A change of
+the contact counts once it has held for 0.1 s, so a bouncing contact changes the state once.
+
+- **USB:** `status` shows, for example, `inputs: 1 closed, active; 2 open, not used`.
+- **Home Assistant:** while a broker is set, each input in use is a binary sensor, "CMM input 1"
+  or "CMM input 2", on the Generator device, available while the CMM is (it doesn't need the
+  controller). Its state is retained on `cmm366a/<node>/input1` (or `input2`): `ON` while
+  active. Setting an input off removes its sensor. Home Assistant lets you choose how each one
+  shows (a door, a problem, power and so on) and its automations can wait with `for:`.
+
 ## Going back to older firmware
 
-This firmware saves settings version 4. Project 1's firmware reads version 1 only, project 2's
+This firmware saves settings version 5. Project 1's firmware reads version 1 only, project 2's
 versions 1 and 2, so going back to either after a `save` (a save on the page counts) loses the
 settings: after one save it finds the other slot's older save (the settings from before), but
 only if that older firmware can read the other slot: project 1 can't read a version 2 slot, so
@@ -226,20 +252,28 @@ saves it starts with defaults. Note the settings with `show` before you go back 
 the passwords: have those to hand), then set them again. The bring-up console
 (`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
 
-Coming back to this firmware after saving on older firmware can bring back an older version 3
-or 4 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and the
-leftover version 3 or 4 slot has a higher seq and wins. Check `show` after coming back. A
-version 4 save brings `relay_control` back as it was; the relay still starts off.
+Coming back to this firmware after saving on older firmware can bring back an older version 3,
+4 or 5 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and
+the leftover version 3, 4 or 5 slot has a higher seq and wins. Check `show` after coming back.
+A version 4 save brings `relay_control` back as it was; the relay still starts off. A version 5
+save brings the inputs' settings back too.
 
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
 at the end), so going back from a later firmware keeps the settings this one knows. The RS232
 firmware (settings version 3) is one: going back to it keeps the settings, and it ignores
-`relay_control` (it never drives the relay).
+`relay_control` (it never drives the relay). The relay
+firmware (settings version 4) is another: going back to it keeps the settings, and it ignores
+`input1` and `input2`.
 
 Older firmware doesn't know the relay. If `relay_control` is on, set it off and let the CMM
 reconnect to the broker before you go back: that removes the "CMM relay" switch from Home
 Assistant. Otherwise the switch stays on the broker, shown as available but doing nothing; clear
 `<prefix>/switch/<node>/relay/config` and `cmm366a/<node>/relay` with an MQTT tool.
+
+Older firmware doesn't know the inputs either. If `input1` or `input2` is on, set it off and
+let the CMM reconnect to the broker before you go back, or clear
+`<prefix>/binary_sensor/<node>/input1/config` and `cmm366a/<node>/input1` (and `input2`)
+afterwards.
 
 ## The LEDs
 
