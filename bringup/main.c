@@ -85,12 +85,18 @@ static GPIO_TypeDef *const ports[] = {GPIOA, GPIOB, GPIOC, GPIOD};
 
 typedef struct { uint8_t port, pin; } pin_t;
 
+static int pin_driven_by_us(int port, int pin);
+
 static int pin_reserved(int port, int pin) {
     if (port == 0 && (pin == 11 || pin == 12 || pin == 13 || pin == 14)) return 1; /* USB, SWD */
     if (port == 2 && (pin == 14 || pin == 15)) return 1;                           /* LSE */
     if (port == 3 && pin != 2) return 1;                       /* LQFP64 has only PD2 */
     return 0;
 }
+
+static void gpio_af(int port, int pin, uint32_t af);
+static void gpio_pull(int port, int pin, uint32_t pull);
+static void gpio_mode(int port, int pin, uint32_t mode);
 
 static int parse_pin(const char *s, pin_t *p) {
     if (!s || (s[0] != 'P' && s[0] != 'p')) return 0;
@@ -101,7 +107,9 @@ static int parse_pin(const char *s, pin_t *p) {
     if (end == s + 2 || *end || n < 0 || n > 15) return 0;
     p->port = (uint8_t)(c - 'a');
     p->pin = (uint8_t)n;
-    return !pin_reserved(p->port, p->pin);
+    if (p->port == 0 && (p->pin == 11 || p->pin == 12)) return 0;   /* USB: never */
+    if (p->port == 3 && p->pin != 2) return 0;                       /* not on LQFP64 */
+    return 1;   /* SWD (PA13/PA14) and LSE (PC14/PC15) allowed for out/blink only */
 }
 
 static void gpio_mode(int port, int pin, uint32_t mode) {   /* 0 in, 1 out, 2 AF, 3 analog */
@@ -120,11 +128,20 @@ static void gpio_speed(int port, int pin, uint32_t sp) {
     GPIO_TypeDef *g = ports[port];
     g->OSPEEDR = (g->OSPEEDR & ~(3u << (2 * pin))) | (sp << (2 * pin));
 }
+static int pin_driven_by_us(int port, int pin) {   /* an output we set with out/blink */
+    return ((ports[port]->MODER >> (2 * pin)) & 3u) == 1u;
+}
 static int gpio_read(int port, int pin) { return (int)((ports[port]->IDR >> pin) & 1u); }
 static void gpio_write(int port, int pin, int v) {
     ports[port]->BSRR = v ? (1u << pin) : (1u << (pin + 16));
 }
-static void gpio_release(int port, int pin) {   /* back to the reset state: input, no pull */
+static void gpio_release(int port, int pin) {   /* back to the reset state */
+    if (port == 0 && (pin == 13 || pin == 14)) {  /* SWDIO / SWCLK: AF0, pull-up / pull-down */
+        gpio_af(port, pin, 0);
+        gpio_pull(port, pin, pin == 13 ? 1 : 2);
+        gpio_mode(port, pin, 2);
+        return;
+    }
     gpio_mode(port, pin, 0);
     gpio_pull(port, pin, 0);
 }
@@ -315,12 +332,16 @@ static void cmd_help(void) {
         "pins                    pull-up/pull-down test of every free pin\r\n"
         "watch [up|down] [s]     report pin changes (default up, 30 s; any key stops)\r\n"
         "blink <pin> [s]         toggle a pin at 2 Hz (default 5 s), then release it\r\n"
+        "                        (out/blink may use PA13/PA14 and PC14/PC15: SWD stops while driven)\r\n"
         "out <pin> <0|1|z>       drive a pin low/high, or release it\r\n"
         "uarts                   list USART pin options\r\n"
         "scan [baud]             send AT on every USART option and baud, report replies\r\n"
         "at <uart> <baud> <cmd>  send one AT command, show the reply (uart stays open)\r\n"
         "bridge <uart> <baud>    pass bytes USB <-> USART until Ctrl-]\r\n"
         "close                   close the open USART, release its pins\r\n"
+        "loop [uart|all] [baud]  send a marker, show what comes back (loopback wire)\r\n"
+        "i2cscan [scl] [sda]     I2C address scan, bit-banged (default PB8 PB9)\r\n"
+        "spiid <cs>              read a SPI flash JEDEC ID on PA5/PA6/PA7\r\n"
         "dfu                     restart into the ST ROM bootloader (USB DFU)\r\n"
         "reset                   restart\r\n");
 }
@@ -359,9 +380,17 @@ static void cmd_pins(void) {
     char found[4][200];
     size_t len[4] = {0};
     for (int k = 0; k < 4; k++) found[k][0] = 0;
+    char ours[120];
+    size_t olen = 0;
+    ours[0] = 0;
     for (int port = 0; port < 4; port++) {
         for (int pin = 0; pin < 16; pin++) {
             if (pin_reserved(port, pin)) continue;
+            if (pin_driven_by_us(port, pin)) {
+                olen += (size_t)snprintf(ours + olen, sizeof ours - olen, " P%c%d=%d", port_letter[port], pin,
+                                         (int)((ports[port]->ODR >> pin) & 1u));
+                continue;
+            }
             char c = pin_class(port, pin);
             int k = (int)(strchr(cls, c) - cls);
             len[k] += (size_t)snprintf(found[k] + len[k], sizeof found[k] - len[k], " P%c%d",
@@ -370,6 +399,7 @@ static void cmd_pins(void) {
     }
     for (int k = 0; k < 4; k++)
         if (len[k]) con_printf("%s:%s\r\n", label[k], found[k]);
+    if (olen) con_printf("driven by us (not tested):%s\r\n", ours);
 }
 
 static void cmd_watch(int argc, char **argv) {
@@ -384,7 +414,7 @@ static void cmd_watch(int argc, char **argv) {
     /* Open pins get the chosen pull so they don't float; driven pins keep no pull. */
     for (int port = 0; port < 4; port++)
         for (int pin = 0; pin < 16; pin++)
-            if (!pin_reserved(port, pin) && pin_class(port, pin) == 'o')
+            if (!pin_reserved(port, pin) && !pin_driven_by_us(port, pin) && pin_class(port, pin) == 'o')
                 gpio_pull(port, pin, up ? 1 : 2);
     wait_ms(5);
     uint32_t last[4];
@@ -406,7 +436,7 @@ static void cmd_watch(int argc, char **argv) {
     }
     for (int port = 0; port < 4; port++)
         for (int pin = 0; pin < 16; pin++)
-            if (!pin_reserved(port, pin)) gpio_pull(port, pin, 0);
+            if (!pin_reserved(port, pin) && !pin_driven_by_us(port, pin)) gpio_pull(port, pin, 0);
     con_printf("done\r\n");
 }
 
@@ -527,6 +557,116 @@ static void cmd_bridge(int argc, char **argv) {
     }
 }
 
+
+/* Bit-banged I2C on two open-drain-driven pins (external pull-ups assumed): address scan only. */
+static pin_t i2c_scl, i2c_sda;
+static void i2c_dly(void) { for (volatile int i = 0; i < 150; i++) {} }   /* ~100 kHz */
+static void i2c_line(pin_t p, int high) {
+    if (high) gpio_mode(p.port, p.pin, 0);                  /* release: pull-up takes it high */
+    else { gpio_write(p.port, p.pin, 0); gpio_mode(p.port, p.pin, 1); }
+}
+static int i2c_scl_high(void) {
+    i2c_line(i2c_scl, 1);
+    for (int i = 0; i < 1000; i++) { if (gpio_read(i2c_scl.port, i2c_scl.pin)) return 1; i2c_dly(); }
+    return 0;
+}
+static void i2c_start(void) {
+    i2c_line(i2c_sda, 1); i2c_scl_high(); i2c_dly();
+    i2c_line(i2c_sda, 0); i2c_dly(); i2c_line(i2c_scl, 0); i2c_dly();
+}
+static void i2c_stop(void) {
+    i2c_line(i2c_sda, 0); i2c_dly(); i2c_scl_high(); i2c_dly(); i2c_line(i2c_sda, 1); i2c_dly();
+}
+static int i2c_byte(uint8_t b) {   /* returns 1 on ACK */
+    for (int i = 7; i >= 0; i--) {
+        i2c_line(i2c_sda, (b >> i) & 1); i2c_dly();
+        i2c_scl_high(); i2c_dly(); i2c_line(i2c_scl, 0);
+    }
+    i2c_line(i2c_sda, 1); i2c_dly();
+    i2c_scl_high(); i2c_dly();
+    int ack = !gpio_read(i2c_sda.port, i2c_sda.pin);
+    i2c_line(i2c_scl, 0); i2c_dly();
+    return ack;
+}
+static void cmd_i2cscan(int argc, char **argv) {
+    if (!parse_pin(argc > 1 ? argv[1] : "PB8", &i2c_scl) || !parse_pin(argc > 2 ? argv[2] : "PB9", &i2c_sda)) {
+        con_printf("usage: i2cscan [scl] [sda]   (default PB8 PB9)\r\n"); return;
+    }
+    gpio_write(i2c_scl.port, i2c_scl.pin, 0);
+    gpio_write(i2c_sda.port, i2c_sda.pin, 0);
+    if (!gpio_read(i2c_scl.port, i2c_scl.pin) || !gpio_read(i2c_sda.port, i2c_sda.pin))
+        con_printf("note: a line reads low at rest (no pull-up, or busy)\r\n");
+    /* Nine clocks free a slave stuck mid-byte. */
+    for (int i = 0; i < 9; i++) { i2c_line(i2c_scl, 0); i2c_dly(); i2c_scl_high(); i2c_dly(); }
+    i2c_stop();
+    int found = 0;
+    for (int a = 0x08; a < 0x78; a++) {
+        i2c_start();
+        int ack = i2c_byte((uint8_t)(a << 1));   /* write address only, then stop: no data */
+        i2c_stop();
+        if (ack) { con_printf("ACK at 0x%02x\r\n", a); found++; }
+        service();
+    }
+    gpio_release(i2c_scl.port, i2c_scl.pin);
+    gpio_release(i2c_sda.port, i2c_sda.pin);
+    con_printf("%d device(s)\r\n", found);
+}
+
+/* Bit-banged SPI mode 0 on SCK PA5, MISO PA6, MOSI PA7: read the JEDEC ID (0x9F), nothing else. */
+static void cmd_spiid(int argc, char **argv) {
+    pin_t cs;
+    if (argc < 2 || !parse_pin(argv[1], &cs)) { con_printf("usage: spiid <cs pin>   (SCK PA5 MISO PA6 MOSI PA7)\r\n"); return; }
+    const int SCK = 5, MISO = 6, MOSI = 7;
+    gpio_write(cs.port, cs.pin, 1); gpio_mode(cs.port, cs.pin, 1);
+    gpio_write(0, SCK, 0); gpio_mode(0, SCK, 1);
+    gpio_write(0, MOSI, 0); gpio_mode(0, MOSI, 1);
+    gpio_mode(0, MISO, 0);
+    wait_ms(1);
+    gpio_write(cs.port, cs.pin, 0);
+    uint8_t out[4] = {0x9F, 0, 0, 0}, in[4] = {0};
+    for (int k = 0; k < 4; k++) {
+        for (int i = 7; i >= 0; i--) {
+            gpio_write(0, MOSI, (out[k] >> i) & 1);
+            for (volatile int d = 0; d < 20; d++) {}
+            gpio_write(0, SCK, 1);
+            in[k] = (uint8_t)((in[k] << 1) | gpio_read(0, MISO));
+            for (volatile int d = 0; d < 20; d++) {}
+            gpio_write(0, SCK, 0);
+        }
+    }
+    gpio_write(cs.port, cs.pin, 1);
+    gpio_release(0, SCK); gpio_release(0, MOSI); gpio_release(0, MISO);
+    gpio_release(cs.port, cs.pin);
+    con_printf("JEDEC ID with CS P%c%d: %02x %02x %02x%s\r\n", "ABCD"[cs.port], cs.pin, in[1], in[2], in[3],
+               (in[1] == 0xFF || in[1] == 0x00) ? " (nothing answered)" : "");
+}
+
+/* Send a marker on a USART and show what comes back (for a loopback wire, or an echoing device). */
+static void cmd_loop(int argc, char **argv) {
+    uint32_t baud = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 10) : 9600;
+    int all = argc < 2 || strcmp(argv[1], "all") == 0;
+    for (size_t i = 0; i < NUARTS; i++) {
+        if (!all && strcmp(argv[1], uarts[i].name) != 0) continue;
+        uart_open(&uarts[i], baud);
+        wait_ms(5);
+        uint8_t junk[64];
+        while (uart_take(junk, sizeof junk)) {}
+        static const char marker[] = "LOOP-7e3\r\n";
+        uart_write((const uint8_t *)marker, sizeof marker - 1);
+        wait_ms(100);
+        uint8_t got[64];
+        size_t n = uart_take(got, sizeof got);
+        int same = n >= sizeof marker - 1 && contains(got, n, "LOOP-7e3");
+        if (n || !all) {
+            con_printf("%s %-8s: %u bytes back: ", same ? "LOOP" : "    ", uarts[i].name, (unsigned)n);
+            con_escaped(got, n);
+            con_printf("\r\n");
+        }
+        uart_close();
+    }
+    con_printf("loop done\r\n");
+}
+
 static void dispatch(char *line) {
     char *argv[12];
     int argc = 0;
@@ -544,6 +684,9 @@ static void dispatch(char *line) {
     else if (!strcmp(c, "at")) cmd_at(argc, argv);
     else if (!strcmp(c, "bridge")) cmd_bridge(argc, argv);
     else if (!strcmp(c, "close")) { uart_close(); con_printf("closed\r\n"); }
+    else if (!strcmp(c, "i2cscan")) cmd_i2cscan(argc, argv);
+    else if (!strcmp(c, "spiid")) cmd_spiid(argc, argv);
+    else if (!strcmp(c, "loop")) cmd_loop(argc, argv);
     else if (!strcmp(c, "dfu")) {
         con_printf("restarting into the ROM bootloader\r\n");
         wait_ms(100);

@@ -138,12 +138,15 @@ Pull test with the board on USB only, the WiFi module off and nothing on the por
 | **PB4** | **LINK LED**, active low | certain: the sweep plus a named re-run |
 | **PB5** | **RS232 LED**, active low | certain: the sweep plus a named re-run |
 | **PC8** | **green LED in a corner of the board** (not on the panel list), active low | certain: the sweep plus a named re-run |
+| **PC8** | **USB host port (type A) 5 V switch, active low; the green LED in the corner shows it** (stock kept it on) | certain: with PC8=0, PB13 (OTG HS VBUS) goes high and PB14/PB15 stop being held low |
+| **PD2** | **the one button (lamp test / factory reset), active high, pulled down; very likely the same net as BOOT0** | certain for PD2: `watch` shows every press; BOOT0 sharing inferred (hold it at reset → ROM bootloader) |
 | ? | RS485 and USB LEDs | not found among the held-high pins driven low, nor PC5 and the open pins driven high. Next: PA13/PA14 (SWD, maybe taken over by stock), PC14/PC15, PD2 |
-| PB12-PB15 | USB host port (type A) on OTG HS with its FS PHY: ID, VBUS, DM, DP | guess from the pull pattern (ID high, VBUS/DM/DP low) |
+| PB12-PB15 | USB host port (type A) on OTG HS with its FS PHY: ID, VBUS, DM, DP | likely: PB13 follows the PC8 5 V switch |
 | PA9/PA10 | OTG FS VBUS sense / ID | guess (held high with USB plugged in) |
 | PB2 | BOOT1 (pulled down) | likely |
-| PB10/PB11, PC10/PC11, PC6/PC7, PC12/PD2 | the other UARTs: RS232, RS485, LINK | guess from the idle-high pairs; which is which not known |
-| PB8/PB9 | maybe I2C (both pulled up) | guess |
+| PB10/PB11, PC10/PC11, PC6/PC7 | the other UARTs: RS232, RS485, LINK | guess from the idle-high pairs; which is which not known. (PD2 is the button, so UART5 is not one of them; PC12 is still unexplained) |
+| **PB8/PB9** | **I2C (SCL/SDA) to an EEPROM at 0x50** (24Cxx); no RTC chip on the bus, so the clock is the STM32's own RTC on the CR2032 | certain for the ACK at 0x50 |
+| PA5/PA6/PA7 | no SPI flash answered the JEDEC ID (CS tried: PA4, PC4, PB6, PA8, PC9) | tested |
 
 The WiFi module as found, from queries only:
 - `+FWVER:at_basic_A247`; `+UART:115200,8,1,NONE,NONE`; `+WDHCP:ON`;
