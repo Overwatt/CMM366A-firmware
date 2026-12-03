@@ -1,8 +1,8 @@
 /* ha.h — Home Assistant over MQTT: the node id, the topics, one retained discovery config per
  * entity (from the hsc941 table) plus "Controller link" and the "CMM relay" switch, and what to
- * publish when: every config after each connect and each `online` from Home Assistant, then the
- * relay's state (while its control is on), the controller link, then the state (on change, and
- * at least every 60 s). One message per call. Pure C. */
+ * publish when: after each connect and each `online` from Home Assistant, the relay's state
+ * first (while its control is on), then every config, then the controller link, then the state
+ * (on change, and at least every 60 s). One message per call. Pure C. */
 #ifndef HA_H
 #define HA_H
 #include <stdbool.h>

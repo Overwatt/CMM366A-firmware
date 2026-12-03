@@ -65,8 +65,8 @@ static void relay_mqtt(void) {        /* a command from the broker, if one came 
 }
 
 /* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
- * prefix or a relay_control
- * change starts discovery afresh (mqtt reconnects, as its subscriptions changed). */
+ * prefix or a relay_control change starts discovery afresh (mqtt reconnects, as its
+ * subscriptions changed). */
 static void mqtt_apply(void) {
     if (strcmp(ha.prefix, cfg.mqtt_prefix)) ha_init(&ha, node, cfg.mqtt_prefix);
     char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], cmd[MQTT_TOPIC_MAX] = "";
@@ -77,8 +77,9 @@ static void mqtt_apply(void) {
     poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
 }
 
-/* The settings in effect, applied live: the relay (relay_control), the gateway (write list, the controller's line), the module (WiFi,
- * ports, speed; net restarts the module only if one of those changed), MQTT and polling. */
+/* The settings in effect, applied live: the relay (relay_control), the gateway (write list, the
+ * controller's line), the module (WiFi, ports, speed; net restarts the module only if one of
+ * those changed), MQTT and polling. */
 static void apply(void) {
     relay_follow();
     gateway_settings(&cfg);

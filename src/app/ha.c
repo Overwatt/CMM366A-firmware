@@ -94,6 +94,15 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, uint32_t now
     char topic[MQTT_TOPIC_MAX];
     size_t cap;
     uint8_t *b;
+    if (r->control && (h->relay_due || !h->relay_sent || r->on != h->relay_sent_on)) {   /* before the controller's */
+        const char *v = r->on ? "ON" : "OFF";
+        if (ha_topic(h, "relay", topic, sizeof topic) && mqtt_publish(m, topic, v, strlen(v), true)) {
+            h->relay_sent_on = r->on;
+            h->relay_sent = true;
+            h->relay_due = false;
+        }
+        return;
+    }
     if (h->next < HA_ENTITIES) {           /* discovery, one config a call */
         if (ha_config_topic(h, h->next, topic, sizeof topic)) {
             if (h->next == HA_RELAY && !r->control) mqtt_publish(m, topic, "", 0, true);   /* removes the switch */
@@ -103,15 +112,6 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, uint32_t now
             }
         }
         h->next++;
-        return;
-    }
-    if (r->control && (h->relay_due || !h->relay_sent || r->on != h->relay_sent_on)) {   /* before the controller's */
-        const char *v = r->on ? "ON" : "OFF";
-        if (ha_topic(h, "relay", topic, sizeof topic) && mqtt_publish(m, topic, v, strlen(v), true)) {
-            h->relay_sent_on = r->on;
-            h->relay_sent = true;
-            h->relay_due = false;
-        }
         return;
     }
     bool known = p->on && (p->online || p->fails >= POLL_OFFLINE_AFTER);    /* ruling 2 */

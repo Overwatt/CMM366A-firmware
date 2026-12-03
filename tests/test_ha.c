@@ -48,7 +48,7 @@ static void test_configs(void)
         assert(n > 0 && n < HA_CONFIG_MAX && n == strlen(c[i]) && json_ok(c[i], n));
         if (n > longest) longest = n;
         char u[80];
-        snprintf(u, sizeof u, "\"uniq_id\":\"cmm366a_509959_%s\"", 
+        snprintf(u, sizeof u, "\"uniq_id\":\"cmm366a_509959_%s\"",
                  i < HSC_COUNT ? hsc_entities[i].key : i == HA_LINK ? "controller_link" : "relay");
         assert(strstr(c[i], u));
         for (int k = 0; k < i; k++) {                       /* unique ids all different */
@@ -209,13 +209,12 @@ static void test_relay_flow(void)
     connect();
     tick(400);
     collect();
-    /* online, every config with the switch's, then the relay's state; the controller isn't known */
-    assert(Q.n == 1 + HA_ENTITIES + 1);
+    /* online, the relay's state first, then every config with the switch's; the controller isn't known */
+    assert(Q.n == 1 + 1 + HA_ENTITIES);
     char t[MQTT_TOPIC_MAX];
+    assert(!strcmp(Q.topic[1], "cmm366a/cmm366a_509959/relay") && !strcmp(Q.payload[1], "OFF") && Q.retain[1]);
     ha_config_topic(&h, HA_RELAY, t, sizeof t);
-    assert(!strcmp(Q.topic[1 + HA_RELAY], t) && Q.retain[1 + HA_RELAY] && strstr(Q.payload[1 + HA_RELAY], "\"name\":\"CMM relay\""));
-    assert(!strcmp(Q.topic[1 + HA_ENTITIES], "cmm366a/cmm366a_509959/relay") && !strcmp(Q.payload[1 + HA_ENTITIES], "OFF"));
-    assert(Q.retain[1 + HA_ENTITIES]);
+    assert(!strcmp(Q.topic[2 + HA_RELAY], t) && Q.retain[2 + HA_RELAY] && strstr(Q.payload[2 + HA_RELAY], "\"name\":\"CMM relay\""));
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
     assert(sent == HA_ENTITIES && total == HA_ENTITIES);         /* 112 */
@@ -224,11 +223,11 @@ static void test_relay_flow(void)
     tick(3); collect();
     assert(Q.n == 1 && !strcmp(Q.payload[0], "ON") && Q.retain[0]);
     tick(1000); collect(); assert(Q.n == 0);
-    /* Home Assistant restarts: every config, then the state again */
+    /* Home Assistant restarts: the state first, then every config */
     static const uint8_t birth[] = "\x30\x1C\x00\x14" "homeassistant/status" "online";
     mqtt_rx(&m, birth, sizeof birth - 1, now);
     tick(400); collect();
-    assert(Q.n == HA_ENTITIES + 1 && !strcmp(Q.payload[HA_ENTITIES], "ON"));
+    assert(Q.n == HA_ENTITIES + 1 && !strcmp(Q.payload[0], "ON"));
     /* the controller comes online: its link and state; the relay's isn't sent again */
     p.have = true; p.online = true; p.snap.regs[0] = 231;
     tick(5); collect();

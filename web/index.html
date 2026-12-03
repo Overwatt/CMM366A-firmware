@@ -302,9 +302,9 @@ for(const f of document.querySelectorAll("form[data-post]"))f.addEventListener("
   const r=await fetch("api/"+f.dataset.post,{method:"POST",body}),j=await r.json().catch(()=>({}));
   if(r.ok){pwMem=f.dataset.post==="password"?f.new.value:f.password.value;m.textContent=act?(j.on?"Switched on.":"Switched off."):"Saved.";m.className="msg ok";
    if(f.dataset.post==="password")f.reset();else f.password.value="";if(f.mqtt_pass)f.mqtt_pass.value="";
-   if(!act){cfg=await get("api/settings");fill()}st=await get("api/status");route()}
+   try{if(!act){cfg=await get("api/settings");fill()}st=await get("api/status")}catch(e){/* the 5 s poll catches up */}route()}
   else{m.textContent=j.error||((act?"Not switched (":"Not saved (")+r.status+").");m.className="msg bad";if(r.status===403||r.status===429){f.password.value="";pwMem=""}}
- }catch(e){m.textContent="No answer from the gateway. "+(act?"Not switched.":"Not saved.");m.className="msg bad"}
+ }catch(e){m.textContent=act?"No answer from the gateway: check the relay's state above.":"No answer from the gateway. Not saved.";m.className="msg bad"}
  f.busy=false;for(const b of bs)b.disabled=false;draw();
 });
 $("f-relay").addEventListener("keydown",ev=>{if(ev.key==="Enter"&&ev.target.tagName==="INPUT")ev.preventDefault()});

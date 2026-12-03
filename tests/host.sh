@@ -30,17 +30,19 @@ t ha     -Isrc/lib -Isrc/app tests/test_ha.c src/app/ha.c src/app/hsc941.c src/a
 # Safety (the spec): the CMM's own Modbus requests are poll's two reads. Only gateway.c calls
 # modbus_local, once; only main.c calls gateway_local, once (passing poll's requests). Only
 # gateway.c sends on the controller's line (uart.c defines line_write; uart.h declares it).
-# Only main.c drives the relay (board.c defines board_relay and board_relay_enable; board.h
-# declares them). Comments must not use any of these names followed by "(".
+# Only main.c drives the relay; outside main.c and board.[ch] nothing in src may mention board_relay
+# or board_relay_enable at all (comments included). board.c makes PC0 an output in one place.
 own=$(grep -rn 'modbus_local(' src/app src/hw | grep -v '^src/app/gateway\.c:')
 k=$(grep -c 'modbus_local(' src/app/gateway.c)
 via=$(grep -rn 'gateway_local(' src/app src/hw | grep -v -e '^src/app/gateway\.[ch]:' -e '^src/app/main\.c:')
 m=$(grep -c 'gateway_local(' src/app/main.c)
 lw=$(grep -rn 'line_write(' src/app src/hw | grep -v -e '^src/app/gateway\.c:' -e '^src/hw/uart\.[ch]:')
-rel=$(grep -rnE 'board_relay(_enable)?\(' src/app src/hw | grep -v -e '^src/app/main\.c:' -e '^src/hw/board\.[ch]:')
-if [ -n "$own$via$lw$rel" ] || [ "$k" -ne 1 ] || [ "$m" -ne 1 ]; then
+rel=$(grep -rnwE 'board_relay(_enable)?' src | grep -v -e '^src/app/main\.c:' -e '^src/hw/board\.[ch]:')
+po=$(grep -c 'pin_out(2, 0' src/hw/board.c)
+if [ -n "$own$via$lw$rel" ] || [ "$k" -ne 1 ] || [ "$m" -ne 1 ] || [ "$po" -ne 1 ]; then
   echo "safety: FAILED (modbus_local outside gateway.c, gateway_local outside main.c, line_write outside gateway.c,"
-  echo "  or the relay driven outside main.c)"
+  echo "  board_relay or board_relay_enable named outside main.c and board.[ch], or PC0 made an output"
+  echo "  other than in one place in board.c)"
   echo "$own$via$lw$rel"; fail=1
 else echo "safety: ok"; fi
 exit $fail

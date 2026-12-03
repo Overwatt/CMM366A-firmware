@@ -228,12 +228,18 @@ the passwords: have those to hand), then set them again. The bring-up console
 
 Coming back to this firmware after saving on older firmware can bring back an older version 3
 or 4 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and the
-leftover version 3 slot has a higher seq and wins. Check `show` after coming back.
+leftover version 3 or 4 slot has a higher seq and wins. Check `show` after coming back. A
+version 4 save brings `relay_control` back as it was; the relay still starts off.
 
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
 at the end), so going back from a later firmware keeps the settings this one knows. The RS232
 firmware (settings version 3) is one: going back to it keeps the settings, and it ignores
 `relay_control` (it never drives the relay).
+
+Older firmware doesn't know the relay. If `relay_control` is on, set it off and let the CMM
+reconnect to the broker before you go back: that removes the "CMM relay" switch from Home
+Assistant. Otherwise the switch stays on the broker, shown as available but doing nothing; clear
+`<prefix>/switch/<node>/relay/config` and `cmm366a/<node>/relay` with an MQTT tool.
 
 ## The LEDs
 
