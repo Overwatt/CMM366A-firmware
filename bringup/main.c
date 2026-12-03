@@ -342,6 +342,7 @@ static void cmd_help(void) {
         "loop [uart|all] [baud]  send a marker, show what comes back (loopback wire)\r\n"
         "i2cscan [scl] [sda]     I2C address scan, bit-banged (default PB8 PB9)\r\n"
         "spiid <cs>              read a SPI flash JEDEC ID on PA5/PA6/PA7\r\n"
+        "eedump [n] [addr]       read-only dump of the I2C EEPROM (default 256 bytes, 0x50)\r\n"
         "dfu                     restart into the ST ROM bootloader (USB DFU)\r\n"
         "reset                   restart\r\n");
 }
@@ -612,6 +613,57 @@ static void cmd_i2cscan(int argc, char **argv) {
     con_printf("%d device(s)\r\n", found);
 }
 
+
+static int i2c_read(int ack) {
+    uint8_t b = 0;
+    i2c_line(i2c_sda, 1);
+    for (int i = 0; i < 8; i++) {
+        i2c_dly(); i2c_scl_high(); i2c_dly();
+        b = (uint8_t)((b << 1) | gpio_read(i2c_sda.port, i2c_sda.pin));
+        i2c_line(i2c_scl, 0);
+    }
+    i2c_line(i2c_sda, !ack); i2c_dly();
+    i2c_scl_high(); i2c_dly(); i2c_line(i2c_scl, 0);
+    i2c_line(i2c_sda, 1);
+    return b;
+}
+
+/* Read-only EEPROM dump on PB8/PB9: set the address pointer with ONE byte (0x00), then read
+ * sequentially. One address byte is safe for both 24C01/02 (full address) and 24C32+ (only the
+ * high byte; no data byte is ever sent, so nothing is written). Output: "aaaa: 32 hex bytes". */
+static void cmd_eedump(int argc, char **argv) {
+    uint32_t n = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 256;
+    int dev = argc > 2 ? (int)strtol(argv[2], NULL, 0) : 0x50;
+    if (n == 0 || n > 65536 || dev < 0x08 || dev > 0x77) { con_printf("usage: eedump [bytes<=65536] [addr]\r\n"); return; }
+    parse_pin("PB8", &i2c_scl);
+    parse_pin("PB9", &i2c_sda);
+    gpio_write(i2c_scl.port, i2c_scl.pin, 0);
+    gpio_write(i2c_sda.port, i2c_sda.pin, 0);
+    for (int i = 0; i < 9; i++) { i2c_line(i2c_scl, 0); i2c_dly(); i2c_scl_high(); i2c_dly(); }
+    i2c_stop();
+    i2c_start();
+    int ok = i2c_byte((uint8_t)(dev << 1)) && i2c_byte(0x00);
+    if (ok) { i2c_start(); ok = i2c_byte((uint8_t)((dev << 1) | 1)); }   /* repeated start, read */
+    if (!ok) {
+        i2c_stop();
+        con_printf("no ACK from 0x%02x\r\n", dev);
+    } else {
+        char line[8 + 32 * 2 + 4];
+        for (uint32_t a = 0; a < n; a += 32) {
+            int k = sprintf(line, "%04lx: ", (unsigned long)a);
+            for (uint32_t j = 0; j < 32 && a + j < n; j++)
+                k += sprintf(line + k, "%02x", i2c_read(a + j + 1 < n));
+            line[k++] = '\r'; line[k++] = '\n';
+            con_write(line, (size_t)k);
+            service();
+        }
+        i2c_stop();
+        con_printf("eedump done, %lu bytes\r\n", (unsigned long)n);
+    }
+    gpio_release(i2c_scl.port, i2c_scl.pin);
+    gpio_release(i2c_sda.port, i2c_sda.pin);
+}
+
 /* Bit-banged SPI mode 0 on SCK PA5, MISO PA6, MOSI PA7: read the JEDEC ID (0x9F), nothing else. */
 static void cmd_spiid(int argc, char **argv) {
     pin_t cs;
@@ -685,6 +737,7 @@ static void dispatch(char *line) {
     else if (!strcmp(c, "bridge")) cmd_bridge(argc, argv);
     else if (!strcmp(c, "close")) { uart_close(); con_printf("closed\r\n"); }
     else if (!strcmp(c, "i2cscan")) cmd_i2cscan(argc, argv);
+    else if (!strcmp(c, "eedump")) cmd_eedump(argc, argv);
     else if (!strcmp(c, "spiid")) cmd_spiid(argc, argv);
     else if (!strcmp(c, "loop")) cmd_loop(argc, argv);
     else if (!strcmp(c, "dfu")) {

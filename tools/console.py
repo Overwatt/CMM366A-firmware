@@ -89,7 +89,7 @@ def main():
         os.write(fd, b"\r")                      # an empty line gives a prompt
         read_until(fd, PROMPT, 2)
         for cmd in sys.argv[1:]:
-            slow = cmd.split()[0] in ("scan", "watch", "blink", "pins")
+            slow = cmd.split()[0] in ("scan", "watch", "blink", "pins", "eedump")
             out, ok = run(fd, cmd, 120 if slow else 10)
             print(f"> {cmd}")
             if out:

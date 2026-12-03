@@ -155,6 +155,35 @@ The WiFi module as found, from queries only:
 - `+MQTTAUTOSTART:0`; `+BLE:OFF`; `+UARTFOMAT:1024,100`.
 Our firmware must stop socket 0 and turn off its auto-connect.
 
+## The I2C EEPROM (stock settings), read 2026-12-02
+
+- A 4 KB chip (24C32 type, 2-byte addresses) at 0x50 on PB8 (SCL) / PB9 (SDA). The size comes from
+  the read wrapping every 4096 bytes. Two full reads matched. The backup is in the gitignored
+  dumps/eeprom-*/ (mode 0600): it holds private data, so it never goes in the repo.
+- Stock's layout, as far as it's clear (offsets only; no values here):
+  - 0xC00: header `55 AA FF 55 AA`, then small 16-bit settings (several `0A 00 4B 00` groups).
+  - 0xC37 and 0xC57: two 11-character strings: the WiFi network name, and very likely its key, in plain text.
+  - 0xCF9: the cloud host (`www.monitoryun.com`); 0xD45 holds 0x5B = 91, the cloud port
+    (matches the module's socket 0).
+  - 0xD21: a 14-character id; 0xD35: a 6-character string that looks like a default password.
+  - 0x267: a 10-digit number stored as UTF-16 (looks like an SMS alarm phone number).
+  - 0xD99: 12 bytes, perhaps an id derived from the chip.
+  - 0x429: small numbers (1000, 6000: timeouts?).
+- Our firmware can keep its own settings here (in a separate region from stock's, or overwriting it
+  once the user agrees).
+
+## MXCHIP AT firmware events (strings in the A276 image; the module runs A247, check on the module)
+
+- `+CIPEVENT:CLIENT,CONNECTED,<ip>,<port>` and `+CIPEVENT:CLIENT,CLOSED,<ip>,<port>`: **a TCP server
+  reports each client's IP and port.** That allows the IP write allow-list: record ip by remote port
+  at connect, then look it up for each frame.
+- `+CIPEVENT:SOCKET,<id>,<len>,<data>` (client socket) and `+CIPEVENT:SOCKET,<id>,<rport>,<len>,<data>`
+  (server socket, by remote port): incoming data, pushed when CIPRECVCFG is 1. The field order is
+  inferred from the format strings; test it.
+- `+CIPEVENT:<id>,SERVER,CONNECTED|DISCONNECTED|CLOSED`, the same for UDP; `+CIPEVENT:UDP_BROADCAST,...`.
+- `+CIPRECV:<len>,<data>` for pull mode.
+- `+WEVENT:STATION_UP|STATION_DOWN|AP_UP|AP_DOWN`; `+MQTTEVENT:<n>[,...]`.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
