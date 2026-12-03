@@ -6,9 +6,12 @@ firmware stays on the local network:
 
 - a **Modbus TCP gateway** on port 502: clients on the LAN reach the controller's Modbus RTU
   (RS485), one request on the line at a time;
+- **MQTT** to your broker, with **Home Assistant discovery**: the controller's 110 values and a
+  "Controller link" show up as one "Generator" device;
 - a **settings page** on port 80, and a **USB console**, to set it up.
 
-Project 1 of several; MQTT with Home Assistant discovery and updates over WiFi come later.
+Project 1 was the gateway; project 2 added MQTT with Home Assistant discovery; updates over WiFi
+come later.
 The hardware findings are in [NOTES.md](NOTES.md); the design is in
 [docs/superpowers/specs/](docs/superpowers/specs/).
 
@@ -17,9 +20,14 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
 - **Writes reach the controller only from listed addresses.** A client may write (anything but
   function codes 1, 2, 3, 4 and 43/14) only if its IP is in the write list. With the list empty,
   nobody may write. Others get exception 01, and the request never reaches RS485.
-- **The firmware sends no Modbus requests of its own.** It only passes on what clients ask.
+- **The firmware's own Modbus requests are two reads,** FC01 coils 0 to 87 and FC03 registers
+  0x0007 to 0x0041, to `poll_unit`, and only while a broker is set. Nothing from MQTT can make it
+  send anything else: it subscribes only to Home Assistant's status topic.
 - The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
-- The WiFi password and the web password are never shown, by the console or the page.
+- The WiFi password, the web password and the MQTT password are never shown, by the console or
+  the page.
+- **MQTT is plain** (no TLS): the broker's password crosses the network readable. Use a broker
+  on a network you trust.
 - A debug build (`-DFW_DEBUG=ON`) adds `modlog`, which hides passwords and client data as it
   records the module's bytes. That relies on following the module's byte stream: if the stream
   is damaged (a lost byte), client data, page passwords included, can be recorded as text. Use a
@@ -32,7 +40,8 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
   - TinyUSB's USB serial buffers, which can't be wiped (1 KB in, 4 KB out): what was last typed
     and printed, the password `webpass new` shows once included;
   - the module's send path (the 2 KB serial ring): the last commands, among them the join
-    command `AT+WJAP=` with the WiFi password, until about 2 KB more has gone to the module;
+    command `AT+WJAP=` with the WiFi password, and the MQTT login (with its password) after
+    each connect, until about 2 KB more has gone to the module;
   - the module's receive path (the 2 KB serial ring and the AT parser's buffer): the module's
     echo of that join command, and the page's last requests.
 - A generator can start. Point write tests at a test device, never at a live controller.
@@ -76,18 +85,21 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
 3. `set writers 192.0.2.10, 192.0.2.0/24`: who may write (addresses or subnets). Then `save`.
 4. `status` shows the board's address once it has joined. Give it a fixed address in the
    router (DHCP reservation).
+5. Optional: `mqtt` (see [MQTT and Home Assistant](#mqtt-and-home-assistant)). Then `save`.
 
-Other commands: `status` (WiFi, the gateway's counters, the last restart's cause), `show` (the
-settings, never the passwords), `set <name> <value>` (`writers`, `rs485_baud`, `rs485_format`,
-`rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`), `save`,
-`factory` (erase the settings), `reset`, `dfu`, `help`.
+Other commands: `status` (WiFi, the gateway's counters, MQTT, the last restart's cause), `show`
+(the settings, never the passwords), `set <name> <value>` (`writers`, `rs485_baud`,
+`rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`,
+`mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`, `poll_s`, `poll_unit`), `mqtt`,
+`mqtt off`, `save`, `factory` (erase the settings), `reset`, `dfu`, `help`.
 
 In a debug build only (see Build): `modlog`, the last 4 KB to and from the WiFi module, and
 `module off`, which cuts the module's power (the firmware should notice within about 25 s and
 restart it). `modlog` hides as it records, so the secrets never enter its memory: the WiFi
-password (in `AT+WJAP=` and the module's echo of it) shows as `<hidden>`, and the data to and
-from clients (the page's requests carry the web passwords) shows only as `<N bytes>`. Commands
-and the module's answers show as they are.
+password (in `AT+WJAP=` and the module's echo of it) and the broker's name and port (in
+`AT+CIPSTART=3,` and its echo) show as `<hidden>`, and the data to and from clients and the
+broker (the page's requests carry the web passwords, the MQTT login its password) shows only as
+`<N bytes>`. Commands and the module's answers show as they are.
 
 The gateway serves 4 Modbus TCP clients at once and closes a 5th. (The WiFi module itself
 passes on only about 5 clients per port: a 6th connects but its requests never arrive.)
@@ -100,11 +112,74 @@ list, or changing the password, asks for the web password; after 5 wrong ones, s
 refused for 60 s. The WiFi network is set over USB only, so a mistake on the page can't take the
 board off the network. The page is plain HTTP: change the password from a network you trust.
 
+The MQTT station shows the session's state, the broker, messages published, Home Assistant's
+discovery progress, the controller link and the last good poll; its settings set the broker,
+the prefix and the polling. The broker password box is write-only: left empty, the password is
+kept. The status anyone can read includes the broker's name and the username, never the
+password.
+
+## MQTT and Home Assistant
+
+`mqtt` asks for the broker's host name or address, the port (Enter for 1883), the username and
+the password (not shown; Enter for none for either), and connects at once; `save` keeps it.
+`mqtt off` clears the host, port, username and password; the prefix and the polling settings
+stay. On the page, an empty broker host turns MQTT and polling off. `set` takes `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`
+(default `homeassistant`), `poll_s` (1 to 3600, default 5) and `poll_unit` (the controller's
+Modbus address, 1 to 247, default 1), but never the password.
+
+While a broker is set, the CMM reads the controller every `poll_s` seconds and publishes, under
+`cmm366a/<node>` (`<node>` is `cmm366a_` and 6 hex digits from the chip's unique ID; it stays
+the same across restarts and settings resets):
+
+| Topic | Retained | Payload |
+|---|---|---|
+| `…/status` | yes | `online` once connected; the last will, `offline`, when the CMM goes |
+| `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row |
+| `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
+
+Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), retained,
+after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about
+38 KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111
+entities. The 24 core ones are enabled: the voltages, currents, frequency, power and load, the
+engine's temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy,
+the common alarm, warning and shutdown, on load, and the mode. The others (the rest of the
+controller's map) are disabled until you switch them on in Home Assistant; the resistances,
+clock, versions, phase angles and delays are diagnostic.
+
+**Controller link** is a connectivity sensor: connected while the controller answers the polls,
+disconnected after 3 failures in a row. Every other entity then shows unavailable, rather than
+a frozen value, and comes back with the next good poll.
+
+`status` has one line for it, for example `mqtt: connected, discovery 111/111; published 1774,
+connects 14; controller online, last good poll 2 s ago, failed polls 0`. When it isn't
+connected it says why and when it tries again: `could not connect`, `connection closed`,
+`no answer` (the broker stopped answering pings), `login refused` (it then waits 5 minutes) or
+`waiting for WiFi`. Retries start 5 s apart and double up to 5 minutes; a successful login
+starts them over, so a broker that accepts and then drops the CMM sees it every 5 s, each time
+with the discovery configs again.
+
+Worth knowing:
+
+- **The broker's name** must be one the LAN's DNS answers, or an address. A name that doesn't
+  resolve shows as `could not connect`: the module reports it just like a refused connection.
+  `.local` (mDNS) names weren't tried.
+- **Modbus TCP and MQTT share the WiFi module.** Steady publishing costs Modbus TCP clients next
+  to nothing (measured: the median reply 1 ms slower), but the module needs a second of quiet
+  after it opens a connection, so each connect to the broker holds one Modbus reply back by
+  about 1.2 s. While the controller doesn't answer, each poll also holds the RS485 line for
+  `rs485_timeout_ms`. Give Modbus clients a timeout of 2 s or more.
+- **Changing the prefix** leaves the old discovery configs retained on the broker under the old
+  prefix: clear them with an MQTT tool.
+- **Going back to project 1's firmware after a `save` loses these settings:** it reads version 1
+  only. After one save it finds the other slot's older save (the settings from before the
+  upgrade); after two or more it starts with defaults. Back up first
+  (`tools/console.py "eedump 1024"`) or set them again.
+
 ## The LEDs
 
 | LED | Meaning |
 |---|---|
-| POWER/ALARM | green while running; red instead when the controller hasn't answered the last 3 requests |
+| POWER/ALARM | green while running; red instead when the controller hasn't answered the last 3 requests (clients' and the MQTT polls alike) |
 | RS485 | a short flash for each reply from the controller; lit steady while POWER/ALARM is red |
 | WIFI | lit once joined and serving; blinking while the module starts or joins; off with no network set |
 | LINK | lit while a Modbus TCP client is connected |
@@ -116,14 +191,23 @@ All Python standard library only:
 
 - `tools/console.py`: run console commands; `--wifi-from FILE` enters WiFi settings from a file
   without printing them, and `--webpass-from FILE` likewise sets the web password (`webpass`,
-  both prompts answered from the file; it prints `<webpass>` in its place).
+  both prompts answered from the file; it prints `<webpass>` in its place). `--mqtt-from FILE`
+  runs `mqtt` from `host=`, `port=`, `user=` and `password=` lines and prints `<mqtt>` for them.
+- `tools/mqtt_broker.py`: a small MQTT broker for tests (retained messages, last will,
+  keepalive, login), with faults on request (`--drop-after`, `--no-pingresp`, `--refuse-login`,
+  `--birth-after`); `--report FILE` checks the retained messages as Home Assistant would read
+  them and ends with a verdict. Never prints a password.
 - `tools/flash_dfu.sh`: flash over USB.
 - `tools/mbtcp.py`: a Modbus TCP client (read, write, coil, many clients, garbage); `read`
   takes function codes 1 to 4 only.
 - `tools/rs485.py`: through a USB-RS485 adapter: listen, send, read (function codes 1 to 4
-  only), or act as a test controller (`serve`, `--writes`).
+  only), or act as a test controller (`serve`, `--writes`; `serve --hsc941` answers the two
+  polls with made-up HSC941 values and refuses everything else, writes included).
+- `tests/e2e_mqtt.c`: the firmware's own MQTT, Home Assistant and polling code, built for the
+  computer, run against `tools/mqtt_broker.py` with a fake controller.
 - `tools/privacy_grep.sh`: run before every commit; it refuses LAN addresses, MACs, home paths,
-  the WiFi credentials and private names (from `secrets/`).
+  the WiFi credentials, the MQTT brokers' names and passwords (`secrets/mqtt`,
+  `secrets/mqtt-test`) and private names (from `secrets/`).
 
 ## Licence
 

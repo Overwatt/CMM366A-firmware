@@ -309,6 +309,56 @@ are `tests/data/broker_open.txt`, `broker_peer_close.txt`, `broker_refused.txt` 
 - In these bring-up runs `AT+CIPSTART=1,tcp_server,502` and `=2,…,80` answered `ERROR` every
   time. That wasn't looked into: the gateway firmware's own start sequence is what counts there.
 
+## MQTT on the board, tested 2026-12-03
+
+The release build (project 2) against `tools/mqtt_broker.py` on the Mac, with
+`tools/rs485.py serve --hsc941` as the controller (9600 baud), then against the user's own
+broker.
+
+- **Settings migration:** project 1's version 1 save came through whole (WiFi, the web
+  password, the write list, the RS485 settings); the MQTT settings started at their defaults.
+  `save` wrote version 2 in 417 ms.
+- **Discovery:** the 111 configs took 3.3 s from the first to the last, 4.5 s from the TCP
+  connect. CONNECT goes about 1 s after the connection (the module's quiet after `CIPSTART`).
+  The broker's report: 111 configs, a state of 110 values (2866 bytes), status and controller
+  `online`.
+- **Polling:** exactly `fc1 addr 0 count 88` and `fc3 addr 7 count 59`, every `poll_s`, and
+  nothing else, ever; none after `mqtt off`. A `poll_s` saved on the page took effect at once.
+- **The will after a restart:** `reset` left the old TCP connection open at the broker (the
+  broker saw no close). The CMM was back 53 s later (boot, join, connect); the broker
+  saw the same client id, closed the old connection and published the will `offline` then,
+  before the 90 s keepalive would have run out. Then `online` again.
+- **Broker drops** (`--drop-after 60`): `connection closed, next try in 5 s`, back 5.1 s after
+  each drop, discovery sent again each time. **No ping answers** (`--no-pingresp`): the ping
+  at 30 s went unanswered and the CMM closed at 60.4 s (`no answer`), back 5 s later.
+- **The controller stops answering:** failed polls 1, 2, then at the 3rd (15 s) `controller`
+  `offline`, the gateway's alarm (`the last 3 requests timed out`). Back: `online`, and the
+  state 0.2 s later.
+- **Failures:** a wrong password, `login refused, next try in 300 s`; a name that doesn't
+  resolve, `could not connect` with the retries 5, 10, 20, 40 s apart; an address that never
+  answers (192.0.2.1), `connecting` for 37 s (the module's own timeout) then `could not
+  connect`. None of these counted a command error or restarted the module.
+- **Modbus TCP times** (`tools/mbtcp.py read 1 3 7 2` in a loop from the Mac, each read a new
+  Python process, so the numbers include its start-up; all the same day):
+
+  | | reads | median | p90 | max |
+  |---|---|---|---|---|
+  | MQTT off | 359 | 160 ms | 203 ms | 288 ms |
+  | MQTT on, steady (state every 5 s) | 342 | 161 ms | 213 ms | 868 ms |
+  | connect and discovery | 156 | 166 ms | 275 ms | 1232 ms |
+  | the broker dropping every 60 s | 818 | 162 ms | 233 ms | 1265 ms |
+
+  No read failed. The one slow read per connect (1.2 to 1.27 s) comes as the CMM opens the
+  connection: `AT+CIPSTART` and the second of quiet after it. During discovery replies take
+  300 to 400 ms at most; in steady running one read in a poll cycle can wait behind the poll
+  and the state's three pieces.
+- **The module restarted once by itself** during the session (`module restarts 1`; not during
+  any broker connection, and without a command error, so not a command timeout). It recovered
+  on its own. The release build can't say why; a debug build's `modlog` would. Not seen again
+  in the rest of the session (28 minutes from the restart in all).
+- Not tried on the board: `module off` and a WiFi drop (both need the debug build), and
+  `.local` broker names.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
