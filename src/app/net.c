@@ -14,9 +14,10 @@
 #define PROBE_MS         300        /* AT probes this far apart */
 #define PROBE_FAILS      10         /* unanswered at one speed: try the other; twice that: restart */
 #define SETTLE_MS        5000       /* probing after a command that can stall the module */
-#define CMD_MS           5000
-#define WJAP_MS          15000
-#define FAILS_MAX        3          /* failed commands in a row → restart */
+#define QUIET_MS         1000       /* ... and no other command until this long after its answer */
+#define CMD_MS           5000       /* a command or send with no answer this long: restart at once */
+#define WJAP_MS          15000      /* ... AT+WJAP= this long */
+#define FAILS_MAX        3          /* commands answered ERROR in a row → restart */
 #define OFF_MS           1000
 #define BACKOFF_MAX_MS   60000
 #define BACKOFF_RESET_MS 600000     /* UP this long: the next restart is quick again */
@@ -26,7 +27,8 @@
 #define IDLE_MS          30000      /* no module traffic this long: AT */
 #define EARLY_MS         2000       /* DATA's CONNECTED must come within this */
 #define KIND_MS          10000      /* a connected client's first 4 bytes must come within this */
-#define PAYLOAD_MS       1000       /* a send's payload refused by the UART this long: restart */
+#define PAYLOAD_MS       1000       /* a send's payload, or its AT+CIPSEND line, refused by the UART
+                                       this long: restart */
 #define LINE_ROOM        32         /* UART room for an AT+CIPSEND line, besides its payload */
 #define STUCK_MS         1000       /* the parser waiting this long for DATA bytes: reset it */
 #define REC              4          /* send queue record header: rport, length (little-endian) */
@@ -35,7 +37,7 @@ _Static_assert(NET_TXBUF - REC <= 0xFFFF, "a record's length is 16 bits");
 /* What is in flight. */
 enum { C_NONE, C_PROBE, C_SETUP, C_UART, C_AUTOCONN, C_WJAP, C_WJAPS, C_WJAPIP, C_RSSI,
        C_START, C_STOPSRV, C_STOPCLI, C_KEEPALIVE, C_SEND };
-enum { R_NONE, R_OK, R_ERROR, R_TIMEOUT };
+enum { R_NONE, R_OK, R_ERROR };
 /* SETUP steps; S_UART only when the module answered at the other speed. */
 enum { S_UART, S_WEVENT, S_CIPEVENT, S_RECVCFG, S_AUTOCONN, S_AUTOCONN_SET, S_STOP0, S_MQTT, S_END };
 static const char *const SETUP_CMD[S_END] = {
@@ -70,15 +72,14 @@ static void command(net_t *n, uint8_t c, const char *fmt, ...)
     n->settle_after = stalls(b);
     n->err_ok = !strncmp(b, "AT+CIPSTOP", 10) || !strncmp(b, "AT+MQTTAUTOSTART", 16);   /* the module may say no */
     b[k++] = '\r';
-    n->io.write(n->io.ctx, (const uint8_t *)b, (size_t)k);   /* if refused: it times out */
+    n->io.write(n->io.ctx, (const uint8_t *)b, (size_t)k);   /* if refused: no answer, a restart */
     n->cmd = c; n->result = R_NONE; n->got = false; n->prompted = false;
     n->t_cmd = n->now;
     n->cmd_ms = c == C_WJAP ? WJAP_MS : CMD_MS;
 }
 
-/* AT until OK, PROBE_MS apart. A stalled module may answer several probes at once, and a command
- * that timed out may still answer (owed), so after the first OK the rest are let in (until each
- * probe and the owed answer have come, or PROBE_MS) before going on. */
+/* AT until OK, PROBE_MS apart. A stalled module may answer several probes at once, so after the
+ * first OK the rest are let in (until each probe has its answer, or PROBE_MS) before going on. */
 static void probe_send(net_t *n)
 {
     n->io.write(n->io.ctx, (const uint8_t *)"AT\r", 3);
@@ -213,6 +214,7 @@ static void clients_clear(net_t *n)
     for (int i = 0; i < NET_CLIENTS; i++) if (n->cl[i].used) client_free(n, &n->cl[i]);
     n->nstops = 0;
     n->qn = 0;
+    n->room_wait = false;
 }
 
 /* ------------------------------------------------------------------ the life -- */
@@ -237,7 +239,7 @@ static void module_off(net_t *n, bool fault)
         n->backoff_ms = ms * 2 < BACKOFF_MAX_MS ? ms * 2 : BACKOFF_MAX_MS;
     }
     n->io.power(n->io.ctx, false);
-    n->cmd = C_NONE; n->settle = false; n->owed = 0; n->fails = 0; n->piece_n = 0; n->payload_due = false;
+    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0; n->payload_due = false;
     clients_clear(n);
     at_rx_init(&n->rx);
     n->ip = 0; n->rssi = 0;
@@ -274,26 +276,25 @@ static void sent(net_t *n, int r)
     c->closing = true;
 }
 
-/* A client's AT+CIPSTOP ended. A timeout, or an ERROR with no other server to try, is a failure
- * (a timeout is counted by done); after two the stop is given up. */
+/* A client's AT+CIPSTOP was answered. An ERROR with no other server id left to try is a failure;
+ * after two the stop is given up, and that counts one cmd_error (a single ERROR doesn't: the
+ * peer may have closed first, and its CLOSED removes the stop). */
 static void stop_done(net_t *n, int r)
 {
     int i = stop_find(n, n->cmd_rport);
     if (i < 0) return;                                                  /* CLOSED came meanwhile */
     if (r == R_OK) { stop_remove(n, i); return; }
-    if (r == R_ERROR && n->stops[i].alt) { n->stops[i].id = n->stops[i].alt; n->stops[i].alt = 0; return; }
-    if (r == R_ERROR) n->cmd_errors++;
-    if (++n->stops[i].tries >= 2) stop_remove(n, i);
+    if (n->stops[i].alt) { n->stops[i].id = n->stops[i].alt; n->stops[i].alt = 0; return; }
+    if (++n->stops[i].tries >= 2) { stop_remove(n, i); n->cmd_errors++; }
 }
 
-/* The command in flight has ended. */
+/* The command in flight has its answer (no answer in time: see net_poll). */
 static void done(net_t *n, int r)
 {
     uint8_t c = n->cmd;
     bool ok = r == R_OK || (r == R_ERROR && n->err_ok);
     n->cmd = C_NONE;
-    n->settle = n->settle_after || r == R_TIMEOUT;     /* after a timeout its late answer is let in first */
-    n->owed = r == R_TIMEOUT;
+    if (n->settle_after) { n->settle = n->quiet = true; n->t_quiet = n->now; }
     if (c == C_SEND) { sent(n, r); return; }
     if (ok) n->fails = 0;
     else {
@@ -349,15 +350,14 @@ static void done(net_t *n, int r)
 static void probe_tick(net_t *n)
 {
     if (n->probe_ok) {                 /* the module answers; not a command succeeding (fails stays) */
-        if (n->answers < n->probes + n->owed && n->now - n->t_ok < PROBE_MS) return;
-        n->cmd = C_NONE; n->settle = false; n->owed = 0;
+        if (n->answers < n->probes && n->now - n->t_ok < PROBE_MS) return;
+        n->cmd = C_NONE; n->settle = false;
         if (n->state == NET_PROBING) { n->state = NET_SETUP; n->step = S_UART; }
         return;
     }
-    if (n->state != NET_PROBING && n->now - n->t_cmd >= SETTLE_MS) {
-        n->cmd = C_NONE; n->settle = false; n->owed = 0;
+    if (n->state != NET_PROBING && n->now - n->t_cmd >= SETTLE_MS) {   /* no answer: as a command's */
         n->cmd_errors++;
-        if (++n->fails >= FAILS_MAX) module_off(n, true);
+        module_off(n, true);
         return;
     }
     if (n->now - n->t_probe < PROBE_MS) return;
@@ -418,12 +418,20 @@ static void send_piece(net_t *n)
     command(n, C_SEND, "AT+CIPSEND=%u,%u,%u", (unsigned)n->piece_id, (unsigned)n->piece_rport, (unsigned)n->piece_n);
 }
 
-/* Can the UART take an AT+CIPSEND line and its payload of len bytes now? */
-static bool uart_room(net_t *n, size_t len) { return n->io.room(n->io.ctx) >= len + LINE_ROOM; }
+/* Can the UART take an AT+CIPSEND line and its payload of len bytes now? Not for PAYLOAD_MS:
+ * the module is restarted. */
+static bool uart_room(net_t *n, size_t len)
+{
+    if (n->io.room(n->io.ctx) >= len + LINE_ROOM) { n->room_wait = false; return true; }
+    if (!n->room_wait) { n->room_wait = true; n->t_room = n->now; }
+    else if (n->now - n->t_room >= PAYLOAD_MS) module_off(n, true);
+    return false;
+}
 
 static void up_next(net_t *n)
 {
     if (n->now - n->t_up >= BACKOFF_RESET_MS) n->backoff_ms = OFF_MS;
+    if (!n->piece_n && !n->qn) n->room_wait = false;                   /* nothing waits for room */
     if (n->piece_n) { if (uart_room(n, n->piece_n)) send_piece(n); return; }   /* a retry */
     if (n->nstops) {
         n->cmd_rport = n->stops[0].rport;
@@ -626,7 +634,7 @@ void net_configure(net_t *n, const char *ssid, const char *pass, uint16_t mb_por
 void net_start(net_t *n, uint32_t now_ms)
 {
     n->now = now_ms;
-    n->cmd = C_NONE; n->settle = false; n->owed = 0; n->fails = 0; n->piece_n = 0;
+    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0;
     n->payload_due = false; n->changed = false;
     clients_clear(n);
     at_rx_init(&n->rx);
@@ -662,19 +670,29 @@ void net_poll(net_t *n, uint32_t now_ms)
         return;
     }
     if (n->payload_due) {             /* the module waits for these bytes: nothing else may go */
-        if (n->io.write(n->io.ctx, n->piece, n->piece_n)) { n->payload_due = false; n->t_cmd = now_ms; }
-        else if (now_ms - n->t_cmd >= PAYLOAD_MS) module_off(n, true);
-        return;
+        if (n->result != R_NONE) { n->payload_due = false; n->result = R_ERROR; }   /* it gave up: they never go */
+        else {
+            if (n->io.write(n->io.ctx, n->piece, n->piece_n)) { n->payload_due = false; n->t_cmd = now_ms; }
+            else if (now_ms - n->t_cmd >= PAYLOAD_MS) module_off(n, true);
+            return;
+        }
     }
     if (n->cmd == C_PROBE) probe_tick(n);
     else if (n->cmd != C_NONE) {
         if (n->result != R_NONE) done(n, n->result);
-        else if (now_ms - n->t_cmd >= n->cmd_ms) done(n, R_TIMEOUT);
+        else if (now_ms - n->t_cmd >= n->cmd_ms) {           /* no answer in time: restart at once */
+            n->cmd_errors++;
+            module_off(n, true);
+        }
     }
     if (n->state == NET_RESTART || n->state == NET_PROBING) return;
     clients_tick(n);
     if (n->cmd != C_NONE) return;
     if (n->settle) { probe_start(n); return; }
+    if (n->quiet) {                   /* after a stalling command: 1 s from its answer */
+        if (now_ms - n->t_quiet < QUIET_MS) return;
+        n->quiet = false;
+    }
     switch (n->state) {
     case NET_SETUP:   setup_next(n); break;
     case NET_JOINING: join_next(n); break;
