@@ -174,6 +174,7 @@ static void queue_drop(net_t *n, uint16_t rport)
         if (get16(n->q + at) != rport) { at += len; continue; }
         memmove(n->q + at, n->q + at + len, n->qn - at - len);
         n->qn -= len;
+        wipe(n->q + n->qn, len);                     /* the vacated tail */
     }
 }
 
@@ -193,6 +194,13 @@ static size_t piece_len(const net_t *n)
     return len < NET_PIECE ? len : NET_PIECE;
 }
 
+/* The piece in flight is finished (sent, or dropped for good): its bytes may be a password. */
+static void piece_done(net_t *n)
+{
+    wipe(n->piece, n->piece_n);
+    n->piece_n = 0;
+}
+
 /* The next piece (<= NET_PIECE bytes) out of the queue, into piece[]. */
 static void piece_take(net_t *n)
 {
@@ -209,9 +217,11 @@ static void piece_take(net_t *n)
     if (k == len) {
         memmove(n->q + at, n->q + at + REC + len, n->qn - at - REC - len);
         n->qn -= REC + len;
+        wipe(n->q + n->qn, REC + len);               /* the vacated tail */
     } else {
         memmove(n->q + at + REC, n->q + at + REC + k, n->qn - at - REC - k);
         n->qn -= k;
+        wipe(n->q + n->qn, k);                       /* the vacated tail */
         put16(n->q + at + 2, (uint16_t)(len - k));
     }
 }
@@ -224,7 +234,7 @@ static void client_free(net_t *n, struct net_client *c)
     bool told = kind != NET_KIND_UNKNOWN && c->connected;
     c->used = false;
     queue_drop(n, rport);
-    if (n->piece_n && n->piece_rport == rport && n->cmd != C_SEND) n->piece_n = 0;
+    if (n->piece_n && n->piece_rport == rport && n->cmd != C_SEND) piece_done(n);
     if (told) n->io.closed(n->io.ctx, kind, rport);
 }
 
@@ -260,7 +270,7 @@ static void broker_lost(net_t *n, int why, bool stop)
     uint8_t was = n->b_state;
     if (was == NET_BROKER_IDLE) return;
     queue_drop(n, BROKER_RPORT);
-    if (n->piece_n && n->piece_id == NET_BROKER_ID && n->cmd != C_SEND) n->piece_n = 0;
+    if (n->piece_n && n->piece_id == NET_BROKER_ID && n->cmd != C_SEND) piece_done(n);
     n->b_state = stop ? NET_BROKER_CLOSING : NET_BROKER_IDLE;
     if (was != NET_BROKER_CLOSING && n->io.broker) n->io.broker(n->io.ctx, NET_BEV_CLOSED, why, 0, 0);
 }
@@ -294,7 +304,7 @@ static void module_off(net_t *n, bool fault)
         n->backoff_ms = ms * 2 < BACKOFF_MAX_MS ? ms * 2 : BACKOFF_MAX_MS;
     }
     n->io.power(n->io.ctx, false);
-    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0; n->payload_due = false;
+    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; piece_done(n); n->payload_due = false;
     clients_clear(n);
     broker_lost(n, NET_BFAIL_CLOSED, false);          /* the module is off: id 3 is gone */
     n->b_auto = false;
@@ -325,19 +335,19 @@ static void station_down(net_t *n)
 static void sent(net_t *n, int r)
 {
     if (n->piece_id == NET_BROKER_ID) {                                 /* the broker's: twice, then it goes */
-        if (r == R_OK) { n->piece_n = 0; n->fails = 0; return; }
-        if (n->b_state != NET_BROKER_OPEN) { n->piece_n = 0; return; }   /* closing anyway */
+        if (r == R_OK) { piece_done(n); n->fails = 0; return; }
+        if (n->b_state != NET_BROKER_OPEN) { piece_done(n); return; }   /* closing anyway */
         if (++n->piece_tries < 2) return;
-        n->piece_n = 0;
+        piece_done(n);
         n->send_errors++;
         broker_lost(n, NET_BFAIL_CLOSED, true);
         return;
     }
     struct net_client *c = client(n, n->piece_rport);
-    if (r == R_OK) { n->piece_n = 0; n->fails = 0; return; }
-    if (!c) { n->piece_n = 0; return; }                                 /* gone meanwhile */
+    if (r == R_OK) { piece_done(n); n->fails = 0; return; }
+    if (!c) { piece_done(n); return; }                                 /* gone meanwhile */
     if (++n->piece_tries < 2) return;                                   /* the piece goes again */
-    n->piece_n = 0;
+    piece_done(n);
     queue_drop(n, c->rport);
     n->send_errors++;
     c->closing = true;
@@ -709,7 +719,7 @@ static void on_event(void *ctx, const at_event_t *e)
         break;
     case AT_LINK_DOWN:
         if (e->id == NET_BROKER_ID && (n->b_state == NET_BROKER_OPENING || n->b_state == NET_BROKER_OPEN))
-            broker_lost(n, n->b_state == NET_BROKER_OPEN ? NET_BFAIL_CLOSED : NET_BFAIL_CONNECT, true);
+            broker_lost(n, n->b_state == NET_BROKER_OPEN ? NET_BFAIL_CLOSED : NET_BFAIL_CONNECT, false);   /* its CLOSED frees id 3 */
         break;
     case AT_CONNECTED: if (clients_on) connected_in(n, e->ip, e->rport); break;
     case AT_CLOSED:    closed_in(n, e->rport); break;
@@ -749,7 +759,7 @@ void net_configure(net_t *n, const char *ssid, const char *pass, uint16_t mb_por
 void net_start(net_t *n, uint32_t now_ms)
 {
     n->now = now_ms;
-    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; n->piece_n = 0;
+    n->cmd = C_NONE; n->settle = false; n->quiet = false; n->fails = 0; piece_done(n);
     n->payload_due = false; n->changed = false;
     clients_clear(n);
     broker_lost(n, NET_BFAIL_CLOSED, false);

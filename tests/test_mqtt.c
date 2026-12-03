@@ -238,6 +238,8 @@ static void test_leave(void)
     parse_out();
     assert(P.n == 2 && is_pub(0, WILL, "offline", true) && P.first[1] == 0xE0);
     assert(F.closes == 1 && m.state == MQTT_WAIT);
+    run(MQTT_REOPEN_MS - 1, true);                                     /* its CLOSED may still come */
+    assert(F.opens == 1);
     run(1, true);
     assert(F.opens == 2 && !strcmp(F.host, "broker2.example") && F.port == 1884);
     /* the same settings again: nothing happens */
@@ -246,6 +248,21 @@ static void test_leave(void)
     /* changed while opening: closed, then tried again */
     mqtt_configure(&m, "broker3.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
     assert(F.closes == 2 && m.state == MQTT_WAIT);
+    run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 2);              /* our own close: a pause first */
+    run(1, true); assert(F.opens == 3 && !strcmp(F.host, "broker3.example"));
+    /* changed while connecting: closed, a pause, then tried again */
+    mqtt_opened(&m, now);
+    assert(m.state == MQTT_CONNECTING);
+    mqtt_configure(&m, "broker4.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    assert(F.closes == 3 && m.state == MQTT_WAIT);
+    run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 3);
+    run(1, true); assert(F.opens == 4 && !strcmp(F.host, "broker4.example"));
+    /* changed while waiting: nothing was closed, so it opens at once */
+    fresh();
+    mqtt_poll(&m, ++now, false);
+    mqtt_configure(&m, "broker5.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    assert(m.state == MQTT_WAIT && F.closes == 0);
+    run(1, true); assert(F.opens == 1 && !strcmp(F.host, "broker5.example"));
     /* turned off while connected: the goodbye, then off */
     connected();
     mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, now);
@@ -261,6 +278,13 @@ static void test_leave(void)
     mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, now);
     mqtt_closed(&m, MQTT_WHY_CLOSED, now);
     assert(m.state == MQTT_OFF);
+    /* the connection dropping while leaving, to new settings: a pause before the reopen too */
+    connected();
+    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_closed(&m, MQTT_WHY_CLOSED, now);
+    assert(m.state == MQTT_WAIT);
+    run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 1);
+    run(1, true); assert(F.opens == 2);
 }
 
 int main(void)

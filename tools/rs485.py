@@ -130,7 +130,7 @@ def hsc941_regs(n):
         0x32: 105, 0x33: 100,                             # software, hardware version
         0x34: 0, 0x35: 120, 0x36: (-120) & 0xFFFF,       # phase angles (signed)
         0x37: 240, 0x38: 225, 0x39: 232, 0x3A: 697,       # active power, 0.1 kW
-        0x3B: 120, 0x3C: 710, 0x3D: 98, 0x3E: 35,         # reactive, apparent, power factor, load %
+        0x3B: 120, 0x3C: 710, 0x3D: 9, 0x3E: 35,         # reactive, apparent, power factor (1 decimal: 0.9), load %
         0x3F: 2024, 0x40: 6, 0x41: 18,                    # release date
     }
     for a, v in vals.items():

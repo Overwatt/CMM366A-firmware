@@ -214,7 +214,7 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     bool any = false;
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         char v[ACL_TEXT], err[160];
-        if (!http_form_get(r, names[i], v, sizeof v)) continue;
+        if (!http_form_get(r, names[i], v, sizeof v)) { wipe(v, sizeof v); continue; }
         if (!strcmp(names[i], "mqtt_pass") && !v[0]) continue;   /* an empty box keeps the password */
         bool ok = cfg_set(&t, names[i], v, err, sizeof err);
         wipe(v, sizeof v);                              /* it may hold the MQTT password */

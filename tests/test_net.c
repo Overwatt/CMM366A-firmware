@@ -1313,6 +1313,33 @@ static void t_broker_send(void)
     CHECK(net_broker_send(&net, big, 10) == 0);
 }
 
+/* what was sent (a CONNECT holds the MQTT password) is not left in the queue or the piece */
+static bool holds(const uint8_t *b, size_t n, const char *mark)
+{
+    size_t k = strlen(mark);
+    for (size_t i = 0; i + k <= n; i++) if (!memcmp(b + i, mark, k)) return true;
+    return false;
+}
+
+static void t_broker_wipe(void)
+{
+    b_open();
+    static uint8_t buf[2500];
+    for (size_t i = 0; i < sizeof buf; i++) buf[i] = "SECRETMARKER-0123"[i % 17];
+    CHECK(net_broker_send(&net, buf, sizeof buf) == sizeof buf);
+    CHECK(holds(net.q, sizeof net.q, "SECRETMARKER-0123"));            /* it is in the queue now */
+    run(1);
+    CHECK(holds(net.piece, sizeof net.piece, "SECRETMARKER-0123"));    /* ... and in a piece in flight */
+    run(60);
+    CHECK(net.qn == 0 && net.piece_n == 0 && count("AT+CIPSEND=3,") == 3);
+    CHECK(!holds(net.q, sizeof net.q, "SECRETMARKER") && !holds(net.piece, sizeof net.piece, "SECRETMARKER"));
+    /* queued, then dropped with the socket */
+    CHECK(net_broker_send(&net, buf, 100) == 100);
+    net_broker_close(&net);
+    run(5);
+    CHECK(!holds(net.q, sizeof net.q, "SECRETMARKER") && !holds(net.piece, sizeof net.piece, "SECRETMARKER"));
+}
+
 static void t_broker_room(void)
 {
     b_open();
@@ -1409,7 +1436,11 @@ static void t_broker_fail(void)
     b_open();
     b_link("DISCONNECTED");
     run(5);
-    CHECK(evcount("broker closed 0") == 1 && count("AT+CIPSTOP=3") == 1 && net_broker_state(&net) == NET_BROKER_IDLE);
+    run(2000);
+    CHECK(evcount("broker closed 0") == 1 && count("AT+CIPSTOP=3") == 0 && net_broker_state(&net) == NET_BROKER_IDLE);
+    b_link("CLOSED");                                /* its own CLOSED after DISCONNECTED: ignored in IDLE */
+    run(2000);
+    CHECK(evcount("broker closed") == 1 && count("AT+CIPSTOP=3") == 0 && net_broker_state(&net) == NET_BROKER_IDLE);
     /* CIPSTART refused, again and again: CONNECT each time, never a module restart */
     up();
     rule("AT+CIPSTART=3,*", ERR, 0, 0, 0);
@@ -1432,8 +1463,8 @@ static void t_broker_fail(void)
     CHECK(net_broker_open(&net, "broker.example", 1883));
     run(1200);
     b_link("CLOSED");
-    run(2);
-    CHECK(evcount("broker closed 1") == 1);
+    run(2000);
+    CHECK(evcount("broker closed 1") == 1 && count("AT+CIPSTOP=3") == 0 && net_broker_state(&net) == NET_BROKER_IDLE);
 }
 
 static void t_broker_lost(void)
@@ -1506,6 +1537,7 @@ int main(void)
     t_broker_data();
     t_broker_close();
     t_broker_fail();
+    t_broker_wipe();
     t_broker_lost();
     puts("net: ok");
     return 0;

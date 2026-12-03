@@ -94,8 +94,13 @@ void mqtt_configure(mqtt_t *m, const char *host, uint16_t port, const char *user
     m->now = now;
     if (!strcmp(host, m->host) && port == m->port && !strcmp(user, m->user) && !strcmp(pass, m->pass) &&
         !strcmp(id, m->id) && !strcmp(will, m->will) && !strcmp(sub, m->sub)) return;
+    bool closed_here = false;
     if (m->state == MQTT_UP) bye(m);                       /* on the old status topic */
-    else if (m->state == MQTT_OPENING || m->state == MQTT_CONNECTING) { m->io.close(m->io.ctx); forget(m); }
+    else if (m->state == MQTT_OPENING || m->state == MQTT_CONNECTING) {
+        m->io.close(m->io.ctx);
+        forget(m);
+        closed_here = true;
+    }
     wipe(m->pass, sizeof m->pass);
     snprintf(m->host, sizeof m->host, "%s", host);
     snprintf(m->user, sizeof m->user, "%s", user);
@@ -106,7 +111,7 @@ void mqtt_configure(mqtt_t *m, const char *host, uint16_t port, const char *user
     m->port = port;
     m->why = MQTT_WHY_NONE;
     m->backoff_ms = MQTT_BACKOFF_MS;
-    if (m->state != MQTT_LEAVING) wait_for(m, 0);
+    if (m->state != MQTT_LEAVING) wait_for(m, closed_here ? MQTT_REOPEN_MS : 0);   /* our own close: let its CLOSED pass */
 }
 
 void mqtt_poll(mqtt_t *m, uint32_t now, bool link)
@@ -142,7 +147,7 @@ void mqtt_poll(mqtt_t *m, uint32_t now, bool link)
         if (m->tx_n == 0 || now - m->t_state >= MQTT_BYE_MS) {
             m->io.close(m->io.ctx);
             forget(m);
-            wait_for(m, 0);                              /* the new settings, at once */
+            wait_for(m, MQTT_REOPEN_MS);                 /* the new settings, once the CLOSED has passed */
         }
         return;
     default:                                             /* OFF */
@@ -201,7 +206,7 @@ void mqtt_rx(mqtt_t *m, const uint8_t *d, size_t n, uint32_t now)
 void mqtt_closed(mqtt_t *m, int why, uint32_t now)
 {
     m->now = now;
-    if (m->state == MQTT_LEAVING) { forget(m); wait_for(m, 0); return; }
+    if (m->state == MQTT_LEAVING) { forget(m); wait_for(m, MQTT_REOPEN_MS); return; }   /* our close's CLOSED, but wait out any stray one */
     if (m->state != MQTT_OPENING && m->state != MQTT_CONNECTING && m->state != MQTT_UP) return;
     fail(m, why);
 }
