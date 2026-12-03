@@ -101,11 +101,12 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
  <section id="s-modbus" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Modbus TCP</h2><p class="say" id="mb-say"></p></div>
   <dl class="facts" id="mb-facts"></dl>
   <h3>Clients</h3><table id="mb-clients"><thead><tr><th>Address</th><th>May write</th></tr></thead><tbody></tbody></table><p id="mb-none">No clients are connected.</p>
-  <p class="hint">Only the addresses under Write access may write. A write from anyone else is answered with exception 01 and never reaches RS485.</p></section>
- <section id="s-rs485" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>RS485</h2><p class="say" id="rs-say"></p></div>
+  <p class="hint">Only the addresses under Write access may write. A write from anyone else is answered with exception 01 and never reaches the controller.</p></section>
+ <section id="s-rs485" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Controller line</h2><p class="say" id="rs-say"></p></div>
   <dl class="facts" id="rs-facts"></dl>
   <h3>Line settings</h3><form id="f-line" data-post="settings">
    <div class="grid-f">
+    <label>Port<select name="line"><option value="rs485">RS485 (terminals 8 to 10)</option><option value="rs232">RS232 (terminals 11 to 13)</option></select></label>
     <label>Speed<select name="rs485_baud"><option>1200</option><option>2400</option><option>4800</option><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option></select></label>
     <label>Format<select name="rs485_format"><option>8N1</option><option>8E1</option><option>8O1</option><option>8N2</option></select></label>
     <label>Reply timeout, ms<input name="rs485_timeout_ms" type="number" min="50" max="5000" required></label>
@@ -177,15 +178,16 @@ function facts(id,rows){$(id).replaceChildren(...rows.map(([t,v,sub])=>el("div",
 /* ---- state ---- */
 let st=null,cfg=null,lastOk=0,fails=0,pwMem="";
 const ORDER=[["Gateway",["modbus","rs485","wifi","mqtt"]],["Settings",["writers","password","firmware"]]];
-const NAMES={modbus:"Modbus TCP",rs485:"RS485",wifi:"WiFi",mqtt:"MQTT",writers:"Write access",password:"Password",firmware:"Firmware"};
+const NAMES={modbus:"Modbus TCP",rs485:"Controller line",wifi:"WiFi",mqtt:"MQTT",writers:"Write access",password:"Password",firmware:"Firmware"};
 const WIFI={up:"connected",joining:"joining",starting:"starting",restarting:"restarting",off:"off",unset:"no network set"};
 const line=()=>cfg?cfg.rs485_baud+" "+cfg.rs485_format:"";
+const port=()=>((st&&st.gw&&st.gw.line)||(cfg&&cfg.line)||"rs485").toUpperCase();
 function stations(){
  if(!st)return {};
  const w=st.wifi||{},g=st.gw||{},cl=st.clients||[],nw=cfg?cfg.writers.length:0,q=st.mqtt||{};
  return {
   modbus:cl.length?["ok",plural(cl.length,"client","clients")]:["idle","no clients"],
-  rs485:st.alarm?["bad","not responding"]:g.requests?["ok",line()]:["idle",line()||"quiet"],
+  rs485:st.alarm?["bad","not responding"]:g.requests?["ok",port()+" "+line()]:["idle",cfg?port()+" "+line():"quiet"],
   wifi:w.state==="up"?["ok",w.rssi?w.rssi+" dBm":"connected"]:w.state==="off"||w.state==="unset"?["idle",WIFI[w.state]]:["warn",WIFI[w.state]||w.state],
   mqtt:!q.on?["idle","off"]:q.up?["ok",q.discovery<q.entities?"discovery "+q.discovery+"/"+q.entities:"connected"]:[q.why?"warn":"idle",q.why||q.state],
   writers:nw?["ok",plural(nw,"entry","entries")]:["idle","nobody"],
@@ -211,7 +213,7 @@ function draw(){
  const g=st.gw||{},w=st.wifi||{},cl=st.clients||[];
  /* verdict */
  const faults=[];
- if(st.alarm)faults.push(["rs485","RS485 not responding"]);
+ if(st.alarm)faults.push(["rs485",port()+" not responding"]);
  if(w.state!=="up")faults.push(["wifi","WiFi "+(WIFI[w.state]||w.state)]);
  const q=st.mqtt||{},qp=q.poll||{};
  if(q.on&&!q.up&&q.why)faults.push(["mqtt","MQTT: "+q.why]);
@@ -228,9 +230,9 @@ function draw(){
   ["Busy",num(g.busy),"queue full"],["Refused",num(g.refused),"not allowed"],["Bad frames",num(g.bad)],["Response",g.replies?g.avg_ms+" ms":"–",g.replies?"longest "+g.max_ms+" ms":null]]);
  $("mb-clients").hidden=!cl.length;$("mb-none").hidden=!!cl.length;
  $("mb-clients").tBodies[0].replaceChildren(...cl.map(c=>el("tr",null,el("td",null,c.ip),el("td",{class:c.write?"ok":""},c.write?"Yes":"No"))));
- /* RS485 */
- $("rs-say").textContent=st.alarm?"The controller is not responding: the last 3 requests had no reply.":g.requests?"The controller is responding at "+line()+". The last reply took "+g.last_ms+" ms.":"No requests yet. The line is set to "+line()+".";
- if(cfg)facts("rs-facts",[["Line",line()],["Reply timeout",cfg.rs485_timeout_ms+" ms"],["Turnaround",cfg.rs485_turn_ms+" ms","quiet before each request"],["Last reply",g.replies?g.last_ms+" ms":"–"]]);
+ /* Controller line */
+ $("rs-say").textContent=st.alarm?"The controller is not responding on "+port()+": the last 3 requests had no reply.":g.requests?"The controller is responding on "+port()+" at "+line()+". The last reply took "+g.last_ms+" ms.":"No requests yet. The line is "+port()+" at "+line()+".";
+ if(cfg)facts("rs-facts",[["Port",port(),port()==="RS232"?"terminals 11 RX, 12 TX, 13 GND":"terminals 8 B-, 9 A+, 10 SCR"],["Line",line()],["Reply timeout",cfg.rs485_timeout_ms+" ms"],["Turnaround",cfg.rs485_turn_ms+" ms","quiet before each request"],["Last reply",g.replies?g.last_ms+" ms":"–"]]);
  /* WiFi */
  $("wf-say").textContent=w.state==="up"?"Connected. Signal "+(w.rssi?w.rssi+" dBm":"not known")+".":"WiFi is "+(WIFI[w.state]||w.state)+".";
  facts("wf-facts",[["State",WIFI[w.state]||w.state],["Signal",w.rssi?w.rssi+" dBm":"–"],["Address",w.ip||"–"],["Module restarts",num(w.restarts)]]);
@@ -258,7 +260,7 @@ function draw(){
 }
 function fill(){
  if(!cfg)return;
- const fl=$("f-line");for(const n of ["rs485_baud","rs485_format","rs485_timeout_ms","rs485_turn_ms"])if(document.activeElement!==fl[n])fl[n].value=cfg[n];
+ const fl=$("f-line");for(const n of ["line","rs485_baud","rs485_format","rs485_timeout_ms","rs485_turn_ms"])if(document.activeElement!==fl[n])fl[n].value=cfg[n];
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
  const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
  $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";

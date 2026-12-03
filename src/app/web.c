@@ -17,7 +17,7 @@
 #include "wipe.h"
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status, at most about
-                                    1210 bytes with the MQTT block (net.h's NET_BROKER_KEEP leaves
+                                    1230 bytes with the MQTT block (net.h's NET_BROKER_KEEP leaves
                                     room for one) */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
 /* Send-queue room the page leaves for Modbus replies (net.h's NET_RESERVE). Without it the page
@@ -122,10 +122,11 @@ static void status_json(void *ctx, char *out, size_t cap) {
              (unsigned long)(board_ms() / 1000), auth_is_set(w_cfg->web_hash) ? "true" : "false",
              gateway_alarm() ? "true" : "false", wifi_state(&ns), ns.rssi);
     if (ns.ip) at = put_ip(out, cap, at, ns.ip); else at = put(out, cap, at, "null");
-    at = put(out, cap, at, ",\"restarts\":%lu},\"gw\":{\"requests\":%lu,\"replies\":%lu,\"exceptions\":%lu,"
+    at = put(out, cap, at, ",\"restarts\":%lu},\"gw\":{\"line\":\"%s\",\"requests\":%lu,\"replies\":%lu,\"exceptions\":%lu,"
              "\"timeouts\":%lu,\"bad\":%lu,\"busy\":%lu,\"refused\":%lu,\"last_ms\":%lu,\"max_ms\":%lu,\"avg_ms\":%lu},"
              "\"clients\":[",
-             (unsigned long)ns.restarts, (unsigned long)g.requests, (unsigned long)g.replies,
+             (unsigned long)ns.restarts, w_cfg->line == CFG_LINE_RS232 ? "rs232" : "rs485", (unsigned long)g.requests,
+             (unsigned long)g.replies,
              (unsigned long)g.exceptions, (unsigned long)g.timeouts, (unsigned long)g.bad, (unsigned long)g.busy,
              (unsigned long)g.refused, (unsigned long)g.last_ms, (unsigned long)g.max_ms,
              (unsigned long)(g.replies ? g.total_ms / g.replies : 0));
@@ -156,8 +157,9 @@ static void settings_json(void *ctx, char *out, size_t cap) {
         at = put(out, cap, at, "%s", i ? "," : "");
         at = put_str(out, cap, at, t);
     }
-    at = put(out, cap, at, "],\"rs485_baud\":%lu,\"rs485_format\":\"%s\",\"rs485_timeout_ms\":%u,\"rs485_turn_ms\":%u,"
+    at = put(out, cap, at, "],\"line\":\"%s\",\"rs485_baud\":%lu,\"rs485_format\":\"%s\",\"rs485_timeout_ms\":%u,\"rs485_turn_ms\":%u,"
              "\"mbtcp_port\":%u,\"http_port\":%u,\"pw\":%s,\"mqtt_host\":",
+             w_cfg->line == CFG_LINE_RS232 ? "rs232" : "rs485",
              (unsigned long)w_cfg->rs485_baud, FORMATS[w_cfg->rs485_format & 3], w_cfg->rs485_timeout_ms,
              w_cfg->rs485_turn_ms, w_cfg->mbtcp_port, w_cfg->http_port, auth_is_set(w_cfg->web_hash) ? "true" : "false");
     at = put_str(out, cap, at, w_cfg->mqtt_host);
@@ -206,7 +208,7 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     (void)ctx;
     int c = check(r, out, cap);
     if (c) return c;
-    static const char *const names[] = {"writers", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
+    static const char *const names[] = {"writers", "line", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
                                         "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll_s",
                                         "poll_unit"};
     static cfg_t t;                                     /* static: cfg_t is large for the stack */
