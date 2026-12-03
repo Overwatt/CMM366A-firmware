@@ -22,6 +22,7 @@
 #include "poll.h"
 #include "ha.h"
 #include "relay.h"
+#include "inputs.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -40,6 +41,7 @@ static poll_t pl;                     /* the two reads (poll.c builds them) */
 static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
+static inputs_t inp;                  /* the inputs (inputs.c): both off until Task 4 wires them */
 
 /* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
  * (tests/host.sh checks). With relay_control off, PC0 stays an input, as in every build before
@@ -559,7 +561,7 @@ int main(void) {
         gateway_poll(board_ms());          /* poll's replies come from here */
         poll_tick(&pl, board_ms());
         relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
-        ha_tick(&ha, &mq, &pl, &rl, board_ms());  /* at most one message, sent by mqtt_poll */
+        ha_tick(&ha, &mq, &pl, &rl, &inp, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
         net_status(&net, &ns);
         mqtt_poll(&mq, board_ms(), ns.state == NET_UP);

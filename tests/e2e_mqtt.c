@@ -19,6 +19,7 @@
 #include "mqtt.h"
 #include "poll.h"
 #include "relay.h"
+#include "inputs.h"
 
 static int fd = -1;
 static bool opened;
@@ -26,6 +27,7 @@ static mqtt_t m;
 static poll_t p;
 static ha_t h;
 static relay_t rl;
+static inputs_t inp;                  /* both off */
 
 static uint32_t ms(void)
 {
@@ -138,7 +140,7 @@ int main(int argc, char **argv)
                    cr ? " (retained)" : "", relay_result_text(r), rl.on ? "on" : "off");
             fflush(stdout);
         }
-        ha_tick(&h, &m, &p, &rl, now);
+        ha_tick(&h, &m, &p, &rl, &inp, now);
         mqtt_poll(&m, now, true);
         if (m.state != last_state) {
             mqtt_status_t s;

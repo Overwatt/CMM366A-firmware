@@ -27,7 +27,7 @@ t hsc941 -Isrc/lib -Isrc/app tests/test_hsc941.c src/app/hsc941.c
 t poll   -Isrc/lib -Isrc/app tests/test_poll.c src/app/poll.c src/app/hsc941.c
 t mqtt_pkt -Isrc/lib -Isrc/app tests/test_mqtt_pkt.c src/app/mqtt_pkt.c
 t mqtt   -Isrc/lib -Isrc/app tests/test_mqtt.c src/app/mqtt.c src/app/mqtt_pkt.c
-t ha     -Isrc/lib -Isrc/app tests/test_ha.c src/app/ha.c src/app/hsc941.c src/app/mqtt.c src/app/mqtt_pkt.c src/app/relay.c
+t ha     -Isrc/lib -Isrc/app tests/test_ha.c src/app/ha.c src/app/hsc941.c src/app/mqtt.c src/app/mqtt_pkt.c src/app/relay.c src/app/inputs.c
 # Safety (the spec): the CMM's own Modbus requests are poll's two reads. Only gateway.c calls
 # modbus_local, once; only main.c calls gateway_local, once (passing poll's requests). Only
 # gateway.c sends on the controller's line (uart.c defines line_write; uart.h declares it).
