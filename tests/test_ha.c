@@ -127,7 +127,7 @@ static void connect(void)
 static void test_flow(void)
 {
     mqtt_init(&m, &io);
-    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status", "homeassistant/status", now);
+    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status", "homeassistant/status", "", now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);
     p.on = true;

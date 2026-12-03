@@ -101,7 +101,7 @@ int main(int argc, char **argv)
     mqtt_init(&m, &io);
     poll_init(&p, fake_send, NULL);
     poll_configure(&p, true, 1, 2);
-    mqtt_configure(&m, "127.0.0.1", port, user, pass, node, will, "homeassistant/status", ms());
+    mqtt_configure(&m, "127.0.0.1", port, user, pass, node, will, "homeassistant/status", "", ms());
     printf("node %s\n", node);
     uint32_t t0 = ms(), seq = 0;
     bool leaving = false;
@@ -133,7 +133,7 @@ int main(int argc, char **argv)
         }
         if (!leaving && now - t0 >= secs * 1000) {
             leaving = true;
-            mqtt_configure(&m, "", 1883, "", "", node, will, "homeassistant/status", now);   /* mqtt off */
+            mqtt_configure(&m, "", 1883, "", "", node, will, "homeassistant/status", "", now);   /* mqtt off */
             poll_configure(&p, false, 1, 2);
         }
         if (leaving && m.state == MQTT_OFF) break;

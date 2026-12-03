@@ -54,6 +54,8 @@ static bool is_pub(int i, const char *topic, const char *payload, bool retain)
 
 #define WILL "cmm366a/cmm366a_abcdef/status"
 #define SUB  "homeassistant/status"
+#define CMD  "cmm366a/cmm366a_abcdef/relay/set"
+static const char *cmd = "";           /* fresh()'s command topic */
 static mqtt_t m;
 static uint32_t now = 0xFFFF0000u;
 
@@ -61,12 +63,25 @@ static void run(uint32_t ms, bool link) { for (uint32_t i = 0; i < ms; i++) mqtt
 static void feed(const void *d, size_t n) { mqtt_rx(&m, d, n, now); }
 static void connack(uint8_t code) { uint8_t c[4] = {0x20, 0x02, 0x00, code}; feed(c, 4); }
 
+/* A PUBLISH from the broker, QoS 0, retain as given. */
+static void pub(const char *topic, const char *payload, bool retain)
+{
+    uint8_t b[300];
+    size_t tl = strlen(topic), pl = strlen(payload), k = 0;
+    assert(2 + tl + pl < 128);
+    b[k++] = (uint8_t)(0x30 | (retain ? 1 : 0)); b[k++] = (uint8_t)(2 + tl + pl);
+    b[k++] = 0; b[k++] = (uint8_t)tl;
+    memcpy(b + k, topic, tl); k += tl;
+    memcpy(b + k, payload, pl); k += pl;
+    feed(b, k);
+}
+
 static void fresh(void)
 {
     memset(&F, 0, sizeof F);
     F.open_ok = true; F.room = 100000;
     mqtt_init(&m, &io);
-    mqtt_configure(&m, "broker.example", 1883, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker.example", 1883, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, cmd, now);
 }
 /* Fresh, connected, and what the connect sent forgotten. */
 static void connected(void)
@@ -232,7 +247,7 @@ static void test_leave(void)
 {
     connected();
     /* new settings while connected: offline (old topic) and DISCONNECT, then a fresh connect */
-    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     assert(m.state == MQTT_LEAVING);
     run(1, true);
     parse_out();
@@ -243,29 +258,29 @@ static void test_leave(void)
     run(1, true);
     assert(F.opens == 2 && !strcmp(F.host, "broker2.example") && F.port == 1884);
     /* the same settings again: nothing happens */
-    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     assert(m.state == MQTT_OPENING && F.closes == 1);
     /* changed while opening: closed, then tried again */
-    mqtt_configure(&m, "broker3.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker3.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     assert(F.closes == 2 && m.state == MQTT_WAIT);
     run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 2);              /* our own close: a pause first */
     run(1, true); assert(F.opens == 3 && !strcmp(F.host, "broker3.example"));
     /* changed while connecting: closed, a pause, then tried again */
     mqtt_opened(&m, now);
     assert(m.state == MQTT_CONNECTING);
-    mqtt_configure(&m, "broker4.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker4.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     assert(F.closes == 3 && m.state == MQTT_WAIT);
     run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 3);
     run(1, true); assert(F.opens == 4 && !strcmp(F.host, "broker4.example"));
     /* changed while waiting: nothing was closed, so it opens at once */
     fresh();
     mqtt_poll(&m, ++now, false);
-    mqtt_configure(&m, "broker5.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker5.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     assert(m.state == MQTT_WAIT && F.closes == 0);
     run(1, true); assert(F.opens == 1 && !strcmp(F.host, "broker5.example"));
     /* turned off while connected: the goodbye, then off */
     connected();
-    mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, "", now);
     F.room = 0;                                                        /* net takes nothing ... */
     run(MQTT_BYE_MS - 1, true); assert(m.state == MQTT_LEAVING);
     run(1, true);                                                      /* ... the goodbye gives up */
@@ -275,21 +290,67 @@ static void test_leave(void)
     for (size_t i = 0; i < sizeof m.pass; i++) assert(m.pass[i] == 0);
     /* the connection dropping while leaving: done at once */
     connected();
-    mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "", 1883, "", "", "cmm366a_abcdef", WILL, SUB, "", now);
     mqtt_closed(&m, MQTT_WHY_CLOSED, now);
     assert(m.state == MQTT_OFF);
     /* the connection dropping while leaving, to new settings: a pause before the reopen too */
     connected();
-    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, now);
+    mqtt_configure(&m, "broker2.example", 1884, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
     mqtt_closed(&m, MQTT_WHY_CLOSED, now);
     assert(m.state == MQTT_WAIT);
     run(MQTT_REOPEN_MS - 1, true); assert(F.opens == 1);
     run(1, true); assert(F.opens == 2);
 }
 
+static void test_command(void)
+{
+    uint8_t c[MQTT_CMD_MAX]; size_t n = 99; bool ret = true;
+    /* without a command topic: one subscription; a PUBLISH on that topic is read past */
+    connected();
+    pub(CMD, "ON", false);
+    assert(!mqtt_take_command(&m, c, &n, &ret));
+    /* with one: a second SUBSCRIBE (packet id 2, QoS 0) after Home Assistant's */
+    cmd = CMD;
+    fresh(); run(1, true); mqtt_opened(&m, now); run(1, true); F.outn = 0;
+    connack(0); run(1, true); parse_out();
+    assert(P.n == 3 && is_pub(0, WILL, "online", true));
+    assert(P.first[1] == 0x82 && P.body[1][1] == 1 && !memcmp(P.body[1] + 4, SUB, strlen(SUB)));
+    assert(P.first[2] == 0x82 && P.body[2][0] == 0 && P.body[2][1] == 2 && P.len[2] == 2 + 2 + strlen(CMD) + 1);
+    assert(!memcmp(P.body[2] + 4, CMD, strlen(CMD)) && P.body[2][4 + strlen(CMD)] == 0);
+    /* a live command: taken once, with its payload and retain flag */
+    pub(CMD, "ON", false);
+    assert(mqtt_take_command(&m, c, &n, &ret) && n == 2 && !memcmp(c, "ON", 2) && !ret);
+    assert(!mqtt_take_command(&m, c, &n, &ret));
+    /* a stored one (the broker sets RETAIN on what it held): the flag says so */
+    pub(CMD, "OFF", true);
+    assert(mqtt_take_command(&m, c, &n, &ret) && n == 3 && !memcmp(c, "OFF", 3) && ret);
+    /* two before main takes them: the newer wins */
+    pub(CMD, "ON", false); pub(CMD, "OFF", false);
+    assert(mqtt_take_command(&m, c, &n, &ret) && n == 3 && !memcmp(c, "OFF", 3) && !ret);
+    assert(!mqtt_take_command(&m, c, &n, &ret));
+    /* longer than MQTT_CMD_MAX, another topic, a longer topic: read past */
+    pub(CMD, "123456789", false); pub("cmm366a/other/relay/set", "ON", false); pub(CMD "x", "ON", false);
+    assert(!mqtt_take_command(&m, c, &n, &ret));
+    /* MQTT_CMD_MAX bytes fit; an empty payload is a command too (relay ignores it) */
+    pub(CMD, "12345678", false);
+    assert(mqtt_take_command(&m, c, &n, &ret) && n == 8 && !memcmp(c, "12345678", 8));
+    pub(CMD, "", false);
+    assert(mqtt_take_command(&m, c, &n, &ret) && n == 0);
+    /* Home Assistant's online still works alongside */
+    pub(SUB, "online", false);
+    assert(mqtt_take_ha_online(&m) && !mqtt_take_command(&m, c, &n, &ret));
+    assert(m.state == MQTT_UP);
+    /* the command topic is a setting: a change says offline and leaves, to reconnect */
+    F.outn = 0;
+    mqtt_configure(&m, "broker.example", 1883, "u", "pw-123", "cmm366a_abcdef", WILL, SUB, "", now);
+    run(1, true); parse_out();
+    assert(P.n == 2 && is_pub(0, WILL, "offline", true) && P.first[1] == 0xE0);
+    cmd = "";
+}
+
 int main(void)
 {
-    test_connect(); test_publish(); test_keepalive(); test_backoff(); test_refused(); test_ha_online(); test_leave();
+    test_connect(); test_publish(); test_keepalive(); test_backoff(); test_refused(); test_ha_online(); test_command(); test_leave();
     puts("OK");
     return 0;
 }

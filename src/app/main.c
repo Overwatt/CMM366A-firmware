@@ -46,7 +46,7 @@ static void mqtt_apply(void) {
     char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX];
     ha_topic(&ha, "status", will, sizeof will);
     snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
-    mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, board_ms());
+    mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, "", board_ms());
     poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
 }
 

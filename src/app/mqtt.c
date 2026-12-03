@@ -62,7 +62,7 @@ static void fail(mqtt_t *m, int why)
     m->backoff_ms = m->backoff_ms * 2 < MQTT_BACKOFF_MAX_MS ? m->backoff_ms * 2 : MQTT_BACKOFF_MAX_MS;
 }
 
-/* Connected: `online` (retained) on our status topic, and the one subscription. */
+/* Connected: `online` (retained) on our status topic, and the subscriptions. */
 static void up(mqtt_t *m)
 {
     m->state = MQTT_UP;
@@ -76,6 +76,7 @@ static void up(mqtt_t *m)
     uint8_t b[4 + 2 + MQTT_TOPIC_MAX + 1];
     size_t n = mqtt_subscribe(b, sizeof b, 1, m->sub);
     if (n) append(m, b, n);
+    if (m->cmd[0] && (n = mqtt_subscribe(b, sizeof b, 2, m->cmd)) != 0) append(m, b, n);
 }
 
 /* `offline` (retained) on the status topic, then DISCONNECT, after whatever is half sent. */
@@ -89,11 +90,11 @@ static void bye(mqtt_t *m)
 }
 
 void mqtt_configure(mqtt_t *m, const char *host, uint16_t port, const char *user, const char *pass,
-                    const char *id, const char *will, const char *sub, uint32_t now)
+                    const char *id, const char *will, const char *sub, const char *cmd, uint32_t now)
 {
     m->now = now;
     if (!strcmp(host, m->host) && port == m->port && !strcmp(user, m->user) && !strcmp(pass, m->pass) &&
-        !strcmp(id, m->id) && !strcmp(will, m->will) && !strcmp(sub, m->sub)) return;
+        !strcmp(id, m->id) && !strcmp(will, m->will) && !strcmp(sub, m->sub) && !strcmp(cmd, m->cmd)) return;
     bool closed_here = false;
     if (m->state == MQTT_UP) bye(m);                       /* on the old status topic */
     else if (m->state == MQTT_OPENING || m->state == MQTT_CONNECTING) {
@@ -108,6 +109,7 @@ void mqtt_configure(mqtt_t *m, const char *host, uint16_t port, const char *user
     snprintf(m->id, sizeof m->id, "%s", id);
     snprintf(m->will, sizeof m->will, "%s", will);
     snprintf(m->sub, sizeof m->sub, "%s", sub);
+    snprintf(m->cmd, sizeof m->cmd, "%s", cmd);
     m->port = port;
     m->why = MQTT_WHY_NONE;
     m->backoff_ms = MQTT_BACKOFF_MS;
@@ -184,9 +186,15 @@ static void on_packet(void *ctx, uint8_t first, const uint8_t *b, size_t n)
         if (n < 2) { m->fail_why = MQTT_WHY_PROTOCOL; return; }
         size_t tl = (size_t)b[0] << 8 | b[1], off = 2 + tl + ((first >> 1 & 3) ? 2 : 0);
         if (off > n) { m->fail_why = MQTT_WHY_PROTOCOL; return; }
-        if (m->state == MQTT_UP && tl == strlen(m->sub) && !memcmp(b + 2, m->sub, tl) && n - off == 6 &&
-            !memcmp(b + off, "online", 6))
+        if (m->state != MQTT_UP) return;
+        if (tl == strlen(m->sub) && !memcmp(b + 2, m->sub, tl) && n - off == 6 && !memcmp(b + off, "online", 6))
             m->ev_ha_online = true;
+        else if (m->cmd[0] && tl == strlen(m->cmd) && !memcmp(b + 2, m->cmd, tl) && n - off <= MQTT_CMD_MAX) {
+            memcpy(m->cmd_buf, b + off, n - off);
+            m->cmd_n = (uint8_t)(n - off);
+            m->cmd_retained = first & 1;
+            m->ev_cmd = true;
+        }
         return;                                          /* QoS 0 only (subscribed at 0): no PUBACK */
     }
     default:                                             /* SUBACK and anything else: read past */
@@ -246,6 +254,16 @@ bool mqtt_publish(mqtt_t *m, const char *topic, const void *payload, size_t len,
 
 bool mqtt_take_connected(mqtt_t *m) { bool e = m->ev_connected; m->ev_connected = false; return e; }
 bool mqtt_take_ha_online(mqtt_t *m) { bool e = m->ev_ha_online; m->ev_ha_online = false; return e; }
+
+bool mqtt_take_command(mqtt_t *m, uint8_t out[MQTT_CMD_MAX], size_t *n, bool *retained)
+{
+    if (!m->ev_cmd) return false;
+    m->ev_cmd = false;
+    memcpy(out, m->cmd_buf, m->cmd_n);
+    *n = m->cmd_n;
+    *retained = m->cmd_retained;
+    return true;
+}
 
 void mqtt_status(const mqtt_t *m, uint32_t now, mqtt_status_t *s)
 {
