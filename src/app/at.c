@@ -64,6 +64,7 @@ static void line_done(at_rx_t *r, at_cb_t cb, void *ctx)
     at_event_t e = { .kind = AT_LINE, .data = r->buf, .len = r->n };
     uint32_t ip; uint16_t port;
     r->buf[r->n] = 0;
+    if (strlen(s) != r->n) { cb(ctx, &e); return; }        /* embedded NUL: never an event line */
     if (!strcmp(s, "OK")) e.kind = AT_OK;
     else if (!strcmp(s, "ERROR")) e.kind = AT_ERROR;
     else if (!strcmp(s, "+WEVENT:STATION_UP")) e.kind = AT_STATION_UP;

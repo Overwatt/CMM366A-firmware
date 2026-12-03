@@ -12,7 +12,7 @@ typedef enum {
     AT_DATA,                                       /* rport, data, len */
     AT_CONNECTED, AT_CLOSED,                       /* ip, rport */
     AT_STATION_UP, AT_STATION_DOWN,
-    AT_OVERFLOW                                    /* a line or data too long: dropped */
+    AT_OVERFLOW                                    /* a line too long: dropped up to its end (overflows counts lines) */
 } at_kind_t;
 typedef struct {
     at_kind_t kind;

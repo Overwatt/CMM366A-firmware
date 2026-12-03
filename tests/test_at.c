@@ -19,7 +19,7 @@ static void on_ev(void *ctx, const at_event_t *e)
     if (e->kind == AT_LINE || e->kind == AT_DATA)
         for (unsigned i = 0; i < e->len; i++)
             r->n += (size_t)snprintf(r->log + r->n, LOGMAX - r->n, "%02x", e->data[i]);
-    if (e->kind == AT_DATA) { memcpy(r->bytes + r->datalen, e->data, e->len); r->datalen += e->len; }
+    if (e->kind == AT_DATA) { assert(r->datalen + e->len <= sizeof r->bytes); memcpy(r->bytes + r->datalen, e->data, e->len); r->datalen += e->len; }
     r->log[r->n++] = '\n'; r->log[r->n] = 0;
 }
 static uint32_t ip(const char *s) { uint32_t v; assert(ip4_parse(s, &v)); return v; }
@@ -76,7 +76,7 @@ int main(void)
     { rec_t *r = run("+CIPEVENT:CLIENT,CONNECTED,192.0.2.999,7\r\n+CIPEVENT:CLIENT,CLOSED,192.0.2.1,65536\r\n", 83, 83);
       assert(r->count[AT_LINE] == 2 && !r->count[AT_CONNECTED] && !r->count[AT_CLOSED]); }
     /* 8 */ { rec_t *r = run("+WEVENT:STATION_UP\r\n+WEVENT:STATION_DOWN\r\nERROR\r\n", 50, 50);
-              assert(r->count[AT_STATION_UP] == 1 && r->count[AT_STATION_DOWN] == 1 && r->count[AT_ERROR] == 1 && r->n); }
+              assert(r->count[AT_STATION_UP] == 1 && r->count[AT_STATION_DOWN] == 1 && r->count[AT_ERROR] == 1); }
     /* '>' mid-line is text */
     { rec_t *r = run("a>b\r\n", 5, 5); expect(r->log, "K3 id0 p0 ip00000000 len3:613e62\n"); }
     /* 9 */ { char big[400]; memset(big, 'x', 300); strcpy(big + 300, "\r\nOK\r\n");
@@ -88,11 +88,14 @@ int main(void)
                static at_rx_t rx; static rec_t r; memset(&r, 0, sizeof r); at_rx_init(&rx);
                at_rx_feed(&rx, (const uint8_t *)s, n, on_ev, &r);
                assert(r.count[AT_DATA] == 2 && r.datalen == 2000 && r.count[AT_OK] == 1);
+               const char *p1 = strstr(r.log, "K4 id0 p1234 ip00000000 len1100:");
+               const char *p2 = strstr(r.log, "K4 id0 p1234 ip00000000 len900:");
+               assert(p1 && p2 && p1 < p2);               /* both pieces: same id and rport, 1100 then 900 */
                assert(!memcmp(r.bytes, s + 29, 2000));
                rec_t *r2 = run(s, n, 1); assert(!strcmp(r2->log, r.log)); }
     /* 11 */ { FILE *f = fopen("tests/data/at_session.txt", "r"); assert(f);
                static uint8_t sess[20000]; size_t n = 0; unsigned v; char hx[3] = {0};
-               int c; while ((c = fgetc(f)) != EOF) { if (c == '\n') continue; hx[0] = (char)c; hx[1] = (char)fgetc(f); sscanf(hx, "%x", &v); sess[n++] = (uint8_t)v; }
+               int c; while ((c = fgetc(f)) != EOF) { if (c == '\n') continue; hx[0] = (char)c; hx[1] = (char)fgetc(f); sscanf(hx, "%x", &v); assert(n < sizeof sess); sess[n++] = (uint8_t)v; }
                fclose(f);
                assert(n > 1000);
                rec_t *r = run(sess, n, n);
@@ -105,10 +108,20 @@ int main(void)
                static char want[LOGMAX]; strcpy(want, r->log); expect(run(sess, n, 1)->log, want); }
     /* 12 */ { rec_t *r = run("+CIPEVENT:SOCKET,0,x,5,\r\n", 25, 25); assert(r->count[AT_LINE] == 1 && !r->count[AT_DATA]);
                r = run("+CIPEVENT:SOCKET,0,1,0,\r\nOK\r\n", 29, 29); assert(r->count[AT_LINE] == 1 && !r->count[AT_DATA] && r->count[AT_OK] == 1);
-               r = run("+CIPEVENT:SOCKET,0,70000,5,\r\n", 29, 29); assert(!r->count[AT_DATA]); }
+               r = run("+CIPEVENT:SOCKET,0,70000,5,\r\n", 29, 29); assert(!r->count[AT_DATA] && r->count[AT_LINE] == 1); }
+    /* a NUL inside a line: never an event line, text kept whole */
+    { rec_t *r = run("OK\0junk\r\n", 9, 9); expect(r->log, "K3 id0 p0 ip00000000 len7:4f4b006a756e6b\n");
+      const char c[] = "+CIPEVENT:CLIENT,CONNECTED,192.0.2.1,7\0x\r\n"; r = run(c, sizeof c - 1, 1);
+      assert(r->count[AT_LINE] == 1 && !r->count[AT_CONNECTED]); }
     /* data containing event-looking text stays data */
-    { const char s[] = "+CIPEVENT:SOCKET,0,1,20,+CIPEVENT:SOCKET,1,2,3,OK\r\n"; rec_t *r = run(s, sizeof s - 1, 1);
-      assert(r->count[AT_DATA] == 1 && r->datalen == 20 && r->count[AT_OK] == 0); }
+    { const char pay[] = "\r\nOK\r\n>+CIPEVENT:CLIENT,CLOSED,192.0.2.1,1\r\n";
+      char s[120]; size_t n = (size_t)sprintf(s, "+CIPEVENT:SOCKET,0,1,%u,", (unsigned)(sizeof pay - 1));
+      memcpy(s + n, pay, sizeof pay - 1); n += sizeof pay - 1; memcpy(s + n, "\r\n", 2); n += 2;
+      for (size_t step = 1; step <= 2; step++) {
+          rec_t *r = run(s, n, step);
+          assert(r->count[AT_DATA] == 1 && r->datalen == sizeof pay - 1 && !memcmp(r->bytes, pay, sizeof pay - 1));
+          assert(!r->count[AT_OK] && !r->count[AT_PROMPT] && !r->count[AT_CLOSED] && !r->count[AT_LINE]);
+      } }
     /* client form when the id's bit is set */
     { at_rx_t rx; rec_t r; memset(&r, 0, sizeof r); at_rx_init(&rx); rx.client_ids = 1 << 2;
       const char s[] = "+CIPEVENT:SOCKET,2,3,abc\r\n"; at_rx_feed(&rx, (const uint8_t *)s, sizeof s - 1, on_ev, &r);
