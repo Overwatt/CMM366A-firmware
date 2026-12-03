@@ -107,10 +107,11 @@ passes on only about 5 clients per port: a 6th connects but its requests never a
 ## The page
 
 `http://<board>/` shows the gateway's state: the Modbus TCP clients and counters, the RS485
-line, the WiFi signal. Anyone on the LAN can read it. Saving the line settings or the write
-list, or changing the password, asks for the web password; after 5 wrong ones, saving is
-refused for 60 s. The WiFi network is set over USB only, so a mistake on the page can't take the
-board off the network. The page is plain HTTP: change the password from a network you trust.
+line, the WiFi signal. Anyone on the LAN can read it. Saving the line settings, the write list
+or the MQTT settings, or changing the password, asks for the web password; after 5 wrong ones,
+saving is refused for 60 s. The WiFi network is set over USB only, so a mistake on the page
+can't take the board off the network. The page is plain HTTP: change the password from a network
+you trust.
 
 The MQTT station shows the session's state, the broker, messages published, Home Assistant's
 discovery progress, the controller link and the last good poll; its settings set the broker,
@@ -123,9 +124,10 @@ password.
 `mqtt` asks for the broker's host name or address, the port (Enter for 1883), the username and
 the password (not shown; Enter for none for either), and connects at once; `save` keeps it.
 `mqtt off` clears the host, port, username and password; the prefix and the polling settings
-stay. On the page, an empty broker host turns MQTT and polling off. `set` takes `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`
-(default `homeassistant`), `poll_s` (1 to 3600, default 5) and `poll_unit` (the controller's
-Modbus address, 1 to 247, default 1), but never the password.
+stay. On the page, an empty broker host turns MQTT and polling off. `set` takes `mqtt_host`,
+`mqtt_port`, `mqtt_user`, `mqtt_prefix` (default `homeassistant`), `poll_s` (1 to 3600, default
+5) and `poll_unit` (the controller's Modbus address, 1 to 247, default 1), but never the
+password.
 
 While a broker is set, the CMM reads the controller every `poll_s` seconds and publishes, under
 `cmm366a/<node>` (`<node>` is `cmm366a_` and 6 hex digits from the chip's unique ID; it stays
@@ -138,13 +140,13 @@ the same across restarts and settings resets):
 | `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
 
 Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), retained,
-after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about
-38 KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111
-entities. The 24 core ones are enabled: the voltages, currents, frequency, power and load, the
-engine's temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy,
-the common alarm, warning and shutdown, on load, and the mode. The others (the rest of the
-controller's map) are disabled until you switch them on in Home Assistant; the resistances,
-clock, versions, phase angles and delays are diagnostic.
+after every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 38
+KB, a few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities.
+The 24 core ones are enabled: the voltages, currents, frequency, power and load, the engine's
+temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy, the
+common alarm, warning and shutdown, on load, and the three mode indicators (auto, manual, stop).
+The others (the rest of the controller's map) are disabled until you switch them on in Home
+Assistant; the resistances, clock, versions, phase angles and delays are diagnostic.
 
 **Controller link** is a connectivity sensor: connected while the controller answers the polls,
 disconnected after 3 failures in a row. Every other entity then shows unavailable, rather than
@@ -172,8 +174,9 @@ Worth knowing:
   prefix: clear them with an MQTT tool.
 - **Going back to project 1's firmware after a `save` loses these settings:** it reads version 1
   only. After one save it finds the other slot's older save (the settings from before the
-  upgrade); after two or more it starts with defaults. Back up first
-  (`tools/console.py "eedump 1024"`) or set them again.
+  upgrade); after two or more it starts with defaults. Note them with `show` before you go back
+  (it never shows the passwords: have those to hand), then set them again. The bring-up console
+  (`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
 
 ## The LEDs
 

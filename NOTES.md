@@ -357,7 +357,8 @@ broker.
   on its own. The release build can't say why; a debug build's `modlog` would. Not seen again
   in the rest of the session (28 minutes from the restart in all).
 - Not tried on the board: `module off` and a WiFi drop (both need the debug build), and
-  `.local` broker names.
+  `.local` broker names. The LEDs weren't looked at during the controller test (the gateway's
+  alarm state was).
 
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
