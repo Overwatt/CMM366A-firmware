@@ -138,6 +138,8 @@ driven low.
 | **PB0** | **WiFi module power or enable, active high** (held low by a pull-down) | certain: AT answers only while PB0=1 |
 | **PA2/PA3** | **USART2 TX/RX to the EMC3290**, 115200 8N1, echo on | certain: `AT` → `OK` |
 | **PC0** | **relay**, active high (held low) | certain: clicks on and off with PC0, confirmed by the user |
+| **PA6** | **INPUT1 (terminal 3), active low**: low while the terminal is connected to B- (held high by a pull-up on the board) | certain: `watch` (2026-12-03, the board on a B+/B- supply) saw PA6 low for the 5 s the user bridged terminals 3-1, first as asked, and no other pin change |
+| **PA7** | **INPUT2 (terminal 4), active low**, as INPUT1 | certain: the same `watch` saw PA7 low for the 5 s the user bridged terminals 4-1, second; the contact bounced once for about 50 ms at the start |
 | **PA15** | **POWER/ALARM LED, red half (alarm)**, active low | certain: the sweep, a named re-run, and the user saw red (2026-12-03) |
 | **PC10** | **POWER/ALARM LED, green half (power)**, active low | certain: driven alone, the user saw green (2026-12-03) |
 | **PC11** | **RS485 LED**, active low | certain: driven alone (2026-12-03) |
@@ -155,7 +157,7 @@ driven low.
 | **PB10/PB11** | **RS232: USART3 TX/RX** (PB10 TX to terminal 12, terminal 11 to PB11 RX) | certain: with a jumper on terminals 11-12, `loop usart3` gets its marker back at 9600 and 115200; nothing without the jumper (2026-12-03) |
 | PA9/PA10? | **LINK: probably USART1 TX/RX** | likely: the only other UART pair with both pins held high (usart1b PB6/PB7 and uart4 PA0/PA1 have a floating pin, and gave no loopback with the RS232 jumper). PA10 can't be OTG ID: a type-B port has no ID pin. Not yet driven: first confirm PA9 isn't the USB 5 V sense line (about 3.3 V on pin 42, not 5 V) |
 | **PB8/PB9** | **I2C (SCL/SDA) to an EEPROM at 0x50** (24Cxx); no RTC chip on the bus, so the clock is the STM32's own RTC on the CR2032 | certain for the ACK at 0x50 |
-| PA5/PA6/PA7 | no SPI flash answered the JEDEC ID (CS tried: PA4, PC4, PB6, PA8, PC9) | tested |
+| PA5/PA6/PA7 | no SPI flash answered the JEDEC ID (CS tried: PA4, PC4, PB6, PA8, PC9); PA6 and PA7 turned out to be the inputs | tested |
 
 The WiFi module as found, from queries only:
 - `+FWVER:at_basic_A247`; `+UART:115200,8,1,NONE,NONE`; `+WDHCP:ON`;
