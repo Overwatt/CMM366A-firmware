@@ -4,7 +4,8 @@
 usage: tools/rs485.py listen [secs] [baud]           print whatever arrives
        tools/rs485.py mark [secs] [baud] [text]      send a marker every 30 ms, print what arrives
        tools/rs485.py read <unit> <fc> <addr> <count> [baud]   one Modbus RTU read (FC 1-4)
-       tools/rs485.py serve [secs] [baud]            answer as Modbus RTU unit 1, test data only
+       tools/rs485.py serve [secs] [baud] [--writes] answer as Modbus RTU unit 1, test data only;
+                                                     --writes: accept FC5/FC6 (logged, not stored)
        tools/rs485.py --port                         print the device and exit
 
 Finds the adapter by its USB product name (ADAPTER below), so it never opens another device.
@@ -107,8 +108,9 @@ def cmd_read(unit, fc, addr, count, baud):
           + ("  CRC ok" if len(buf) >= 5 and crc16(buf[:-2]) == buf[-2:] else ""))
 
 
-def cmd_serve(secs, baud):
-    """A tiny Modbus RTU slave (unit 1) with made-up values: coil i = i & 1, register i = i."""
+def cmd_serve(secs, baud, writes=False):
+    """A tiny Modbus RTU slave (unit 1) with made-up values: coil i = i & 1, register i = i.
+    With writes, FC5 and FC6 are answered with the usual echo and logged (nothing is stored)."""
     fd = open_port(baud)
     t0 = time.monotonic()
     buf = b""
@@ -138,6 +140,9 @@ def cmd_serve(secs, baud):
             reply = bytes([1, fc, len(payload)]) + payload
         elif fc in (3, 4):
             reply = bytes([1, fc, 2 * count]) + b"".join((addr + i).to_bytes(2, "big") for i in range(count))
+        elif writes and fc in (5, 6):
+            reply = frame[:6]                         # the normal reply echoes the request
+            show(t0, f"WRITE fc{fc} addr {addr} value 0x{count:04x}".encode())
         else:
             reply = bytes([1, fc | 0x80, 1])          # illegal function: this test slave takes no writes
         reply += crc16(reply)
@@ -163,7 +168,9 @@ def main():
     elif a[0] == "read":
         cmd_read(int(a[1], 0), int(a[2], 0), int(a[3], 0), int(a[4], 0), int(a[5]) if len(a) > 5 else 9600)
     elif a[0] == "serve":
-        cmd_serve(float(a[1]) if len(a) > 1 else 30, int(a[2]) if len(a) > 2 else 9600)
+        w = "--writes" in a
+        a = [x for x in a if x != "--writes"]
+        cmd_serve(float(a[1]) if len(a) > 1 else 30, int(a[2]) if len(a) > 2 else 9600, w)
     else:
         sys.exit(__doc__)
 

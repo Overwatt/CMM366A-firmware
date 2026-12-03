@@ -128,7 +128,22 @@ void board_watchdog_feed(void) { IWDG->KR = 0xAAAA; }
 #define BOOT_MAGIC 0xB007D0F0u
 static uint32_t boot_request __attribute__((section(".noinit")));
 
+static uint32_t reset_csr;
+
+const char *board_reset_cause(void) {
+    if (reset_csr & RCC_CSR_IWDGRSTF) return "watchdog";
+    if (reset_csr & RCC_CSR_WWDGRSTF) return "window watchdog";
+    if (reset_csr & RCC_CSR_LPWRRSTF) return "low power";
+    if (reset_csr & RCC_CSR_PORRSTF) return "power-on";
+    if (reset_csr & RCC_CSR_BORRSTF) return "brown-out";
+    if (reset_csr & RCC_CSR_SFTRSTF) return "software";
+    if (reset_csr & RCC_CSR_PINRSTF) return "reset pin";
+    return "unknown";
+}
+
 void board_early(void) {
+    reset_csr = RCC->CSR;                         /* why we started; then clear the flags */
+    RCC->CSR |= RCC_CSR_RMVF;
     if (boot_request == BOOT_MAGIC) {
         boot_request = 0;
         RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;

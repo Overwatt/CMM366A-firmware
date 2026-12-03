@@ -25,6 +25,7 @@ void board_rs485_transmit(bool on);       /* PB12: low = transmit (used by uart.
 void board_watchdog_start(void);          /* independent watchdog, about 2 s */
 void board_watchdog_feed(void);
 
+const char *board_reset_cause(void);      /* why we last started: "watchdog", "power-on", ... */
 void board_dfu(void);                     /* restart into the ROM bootloader; doesn't return */
 void board_reset(void);                   /* doesn't return */
 /* Call at the very top of main(), before anything else: completes a board_dfu() request. */
