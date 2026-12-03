@@ -103,84 +103,115 @@ size_t mod_uart_write(const uint8_t *d, size_t n) {
     return n;
 }
 
-/* -------------------------------------------------------- USART6: RS485 -- */
+/* ----------------------------- the controller's line: USART6 (RS485) or USART3 (RS232) -- */
 
-static uint8_t rrx_buf[1024], rtx_buf[512];
-static ring_t rrx = {0, 0, sizeof rrx_buf, rrx_buf}, rtx = {0, 0, sizeof rtx_buf, rtx_buf};
-static volatile uint32_t r_errors, r_last_us;
-static volatile bool r_sending;                        /* PB12 low until TC after the last byte */
+static uint8_t lrx_buf[1024], ltx_buf[512];
+static ring_t lrx = {0, 0, sizeof lrx_buf, lrx_buf}, ltx = {0, 0, sizeof ltx_buf, ltx_buf};
+static volatile uint32_t l_errors, l_last_us, l_sent, l_heard;
+static volatile bool l_sending;                /* from the first byte queued to TC after the
+                                                  last (RS485: PB12 low meanwhile) */
+static USART_TypeDef *volatile l_u;            /* the USART in use; NULL before line_init */
+static IRQn_Type l_irq;
+static int l_port;
 
-void USART6_IRQHandler(void) {
-    uint32_t sr = USART6->SR;
+static void line_irq(USART_TypeDef *u) {
+    uint32_t sr = u->SR;
+    if (u != l_u) { u->CR1 = 0; return; }      /* the port not in use: silence it */
     if (sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) {
-        uint8_t c = (uint8_t)USART6->DR;               /* with parity, bit 8 is the parity bit */
-        r_last_us = board_us();
-        if (sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) r_errors++;
+        uint8_t c = (uint8_t)u->DR;            /* with parity, bit 8 is the parity bit */
+        l_last_us = board_us();
+        if (sr & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) l_errors++;
         else if (sr & USART_SR_RXNE) {
-            if (ring_free(&rrx)) ring_put_all(&rrx, &c, 1);
-            else r_errors++;
+            l_heard++;
+            if (ring_free(&lrx)) ring_put_all(&lrx, &c, 1);
+            else l_errors++;
         }
     }
-    if ((USART6->CR1 & USART_CR1_TXEIE) && (sr & USART_SR_TXE)) {
+    if ((u->CR1 & USART_CR1_TXEIE) && (sr & USART_SR_TXE)) {
         uint8_t c;
-        if (ring_get(&rtx, &c, 1)) {
-            USART6->DR = c;
+        if (ring_get(&ltx, &c, 1)) {
+            u->DR = c;
+            l_sent++;
         } else {
-            USART6->CR1 &= ~USART_CR1_TXEIE;
-            USART6->CR1 |= USART_CR1_TCIE;             /* release the line after the stop bit */
+            u->CR1 &= ~USART_CR1_TXEIE;
+            u->CR1 |= USART_CR1_TCIE;          /* release the line after the stop bit */
         }
     }
-    if ((USART6->CR1 & USART_CR1_TCIE) && (sr & USART_SR_TC)) {
-        USART6->CR1 &= ~USART_CR1_TCIE;
-        board_rs485_transmit(false);
-        r_sending = false;
-        r_last_us = board_us();
+    if ((u->CR1 & USART_CR1_TCIE) && (sr & USART_SR_TC)) {
+        u->CR1 &= ~USART_CR1_TCIE;
+        board_rs485_transmit(false);           /* RS232: PB12 is high already */
+        l_sending = false;
+        l_last_us = board_us();
     }
 }
+void USART6_IRQHandler(void) { line_irq(USART6); }
+void USART3_IRQHandler(void) { line_irq(USART3); }
 
-void rs485_init(uint32_t baud, int format) {
-    RCC->APB2ENR |= RCC_APB2ENR_USART6EN;
-    (void)RCC->APB2ENR;
-    NVIC_DisableIRQ(USART6_IRQn);
-    USART6->CR1 = 0;
-    board_rs485_transmit(false);
-    r_sending = false;
-    USART6->CR2 = format == 3 ? USART_CR2_STOP_1 : 0;                  /* 8N2: two stop bits */
-    USART6->CR3 = 0;
-    USART6->BRR = brr(BOARD_PCLK2, baud);
-    pin_af(GPIOC, 6, 8, false);
-    pin_af(GPIOC, 7, 8, true);
-    rrx.head = rrx.tail = 0;
-    rtx.head = rtx.tail = 0;
+/* A USART pin given back: an input with its pull-up (a UART line's idle level); the pull is set
+ * first, so the pin never floats. */
+static void pin_in(GPIO_TypeDef *g, int pin) {
+    g->PUPDR = (g->PUPDR & ~(3u << (2 * pin))) | (1u << (2 * pin));
+    g->MODER &= ~(3u << (2 * pin));
+}
+
+void line_init(int port, uint32_t baud, int format) {
+    bool rs232 = port == LINE_RS232;
+    USART_TypeDef *u = rs232 ? USART3 : USART6;
+    if (l_u && l_u != u) {                     /* the other port: off, its pins given back */
+        NVIC_DisableIRQ(l_irq);
+        l_u->CR1 = 0;
+        if (l_u == USART3) { pin_in(GPIOB, 10); pin_in(GPIOB, 11); }
+        else { pin_in(GPIOC, 6); pin_in(GPIOC, 7); }
+        l_u = NULL;
+    }
+    if (rs232) { RCC->APB1ENR |= RCC_APB1ENR_USART3EN; (void)RCC->APB1ENR; }
+    else { RCC->APB2ENR |= RCC_APB2ENR_USART6EN; (void)RCC->APB2ENR; }
+    l_irq = rs232 ? USART3_IRQn : USART6_IRQn;
+    NVIC_DisableIRQ(l_irq);
+    u->CR1 = 0;
+    board_rs485_transmit(false);               /* RS485 in receive, whichever port */
+    l_sending = false;
+    u->CR2 = format == 3 ? USART_CR2_STOP_1 : 0;                        /* 8N2: two stop bits */
+    u->CR3 = 0;
+    u->BRR = brr(rs232 ? BOARD_PCLK1 : BOARD_PCLK2, baud);              /* USART3 is on APB1 */
+    if (rs232) { pin_af(GPIOB, 10, 7, false); pin_af(GPIOB, 11, 7, true); }
+    else { pin_af(GPIOC, 6, 8, false); pin_af(GPIOC, 7, 8, true); }
+    lrx.head = lrx.tail = 0;
+    ltx.head = ltx.tail = 0;
     uint32_t cr1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
     if (format == 1 || format == 2) cr1 |= USART_CR1_M | USART_CR1_PCE;   /* 8 data + parity */
     if (format == 2) cr1 |= USART_CR1_PS;                                  /* odd */
-    USART6->CR1 = cr1;
-    r_last_us = board_us();
-    NVIC_SetPriority(USART6_IRQn, 1);
-    NVIC_EnableIRQ(USART6_IRQn);
+    l_port = rs232 ? LINE_RS232 : LINE_RS485;
+    l_u = u;
+    u->CR1 = cr1;
+    l_last_us = board_us();
+    NVIC_SetPriority(l_irq, 1);
+    NVIC_EnableIRQ(l_irq);
 }
 
-size_t rs485_read(uint8_t *d, size_t max) { return ring_get(&rrx, d, max); }
-uint32_t rs485_errors(void) { return r_errors; }
-bool rs485_tx_idle(void) { return !r_sending && ring_used(&rtx) == 0; }
-uint32_t rs485_quiet_us(void) {
-    if (r_sending) return 0;
-    uint32_t last = r_last_us;     /* read before the clock: a byte arriving between the two reads
+size_t line_read(uint8_t *d, size_t max) { return ring_get(&lrx, d, max); }
+uint32_t line_errors(void) { return l_errors; }
+int line_port(void) { return l_port; }
+void line_counts(uint32_t *sent, uint32_t *heard) { *sent = l_sent; *heard = l_heard; }
+bool line_tx_idle(void) { return !l_sending && ring_used(&ltx) == 0; }
+uint32_t line_quiet_us(void) {
+    if (l_sending) return 0;
+    uint32_t last = l_last_us;     /* read before the clock: a byte arriving between the two reads
                                       must not make the difference wrap to ~4e9 (a false silence) */
     return board_us() - last;
 }
 
-size_t rs485_write(const uint8_t *d, size_t n) {
-    if (n == 0 || ring_free(&rtx) < n) return 0;
-    NVIC_DisableIRQ(USART6_IRQn);
-    ring_put_all(&rtx, d, n);
-    if (!r_sending) {
-        r_sending = true;
-        board_rs485_transmit(true);
+size_t line_write(const uint8_t *d, size_t n) {
+    USART_TypeDef *u = l_u;
+    if (!u || n == 0 || ring_free(&ltx) < n) return 0;
+    NVIC_DisableIRQ(l_irq);
+    ring_put_all(&ltx, d, n);
+    if (!l_sending) {
+        l_sending = true;
+        if (l_port == LINE_RS485) board_rs485_transmit(true);
     }
-    USART6->CR1 &= ~USART_CR1_TCIE;
-    USART6->CR1 |= USART_CR1_TXEIE;
-    NVIC_EnableIRQ(USART6_IRQn);
+    u->CR1 &= ~USART_CR1_TCIE;
+    u->CR1 |= USART_CR1_TXEIE;
+    NVIC_EnableIRQ(l_irq);
     return n;
 }

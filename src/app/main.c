@@ -50,7 +50,7 @@ static void mqtt_apply(void) {
     poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
 }
 
-/* The settings in effect, applied live: the gateway (write list, RS485 line), the module (WiFi,
+/* The settings in effect, applied live: the gateway (write list, the controller's line), the module (WiFi,
  * ports, speed; net restarts the module only if one of those changed), MQTT and polling. */
 static void apply(void) {
     gateway_settings(&cfg);
@@ -126,9 +126,10 @@ static void web_changed(void) {
 
 /* The LEDs: WiFi is lit once up, off with no network set, and blinks (2 Hz) while the module
  * starts, joins or restarts; LINK while a Modbus TCP client is connected. POWER/ALARM is green,
- * or red instead after 3 timeouts in a row (the gateway alarm). RS485 flashes once per reply
- * from the controller and is lit steady during the alarm. USB and RS232 stay off (unused). */
-static blink_t rs485_blink;           /* zeroed: as blink_init(&rs485_blink, 0), the replies at start */
+ * or red instead after 3 timeouts in a row (the gateway alarm). The LED of the
+ * line's port (RS485 or RS232) flashes once per reply from the controller and is lit steady during
+ * the alarm; the other port's LED and USB stay off. */
+static blink_t line_blink;            /* zeroed: as blink_init(&line_blink, 0), the replies at start */
 static void leds(uint32_t now) {
     net_status_t ns;
     net_status(&net, &ns);
@@ -144,9 +145,10 @@ static void leds(uint32_t now) {
     bool alarm = gateway_alarm();
     board_led(alarm ? LED_POWER : LED_ALARM, false);   /* the lit half goes out first: never both */
     board_led(alarm ? LED_ALARM : LED_POWER, true);
-    board_led(LED_RS485, blink_update(&rs485_blink, g.replies, now) || alarm);
+    bool lit = blink_update(&line_blink, g.replies, now) || alarm, rs232 = line_port() == LINE_RS232;
+    board_led(LED_RS485, lit && !rs232);
+    board_led(LED_RS232, lit && rs232);
     board_led(LED_USB, false);
-    board_led(LED_RS232, false);
 }
 
 /* ------------------------------------------------------------- commands -- */
@@ -188,8 +190,12 @@ static void cmd_status(int argc, char **argv) {
                    (unsigned long)(SystemCoreClock / 1000000));
     console_printf("flash used %lu KB, RAM used %lu KB (static)\r\n", (unsigned long)(flash + 1023) / 1024,
                    (unsigned long)(ram + 1023) / 1024);
-    console_printf("serial errors: module %lu, RS485 %lu\r\n", (unsigned long)mod_uart_errors(),
-                   (unsigned long)rs485_errors());
+    const char *port = line_port() == LINE_RS232 ? "RS232" : "RS485";
+    uint32_t sent, heard;
+    line_counts(&sent, &heard);
+    console_printf("serial errors: module %lu, %s %lu\r\n", (unsigned long)mod_uart_errors(), port,
+                   (unsigned long)line_errors());
+    console_printf("line: %s, sent %lu bytes, heard %lu\r\n", port, (unsigned long)sent, (unsigned long)heard);
     static const char *const from[] = {"loaded", "defaults (none saved)", "defaults (stock's settings erased)",
                                        "defaults (EEPROM read failed)"};
     static const char *const states[] = {"off", "powering on", "probing", "setting up", "joining",
@@ -466,7 +472,7 @@ int main(void) {
     eeprom_init();
     origin = settings_load(&cfg);
     mod_uart_init(cfg.module_baud);
-    gateway_init(&net, &cfg);              /* also opens the RS485 line */
+    gateway_init(&net, &cfg);              /* also opens the controller's line */
     static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, io_broker, NULL};
     net_init(&net, &io);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);

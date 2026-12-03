@@ -1,5 +1,5 @@
 /* gateway.h — Modbus TCP clients from net, through Stopbit's modbus (one request on the line at
- * a time), to RS485 and back. A client may write only if its address is in the write list; an
+ * a time), to the controller's line (RS485 or RS232) and back. A client may write only if its address is in the write list; an
  * empty list lets nobody write. Its own requests are poll's two reads, passed in by main through
  * gateway_local (tests/host.sh checks nothing else calls it or modbus_local). */
 #ifndef GATEWAY_H
@@ -11,12 +11,12 @@
 #include "modbus.h"
 #include "net.h"
 
-void gateway_init(net_t *net, const cfg_t *cfg);           /* also sets up the RS485 line */
+void gateway_init(net_t *net, const cfg_t *cfg);           /* also opens the controller's line */
 void gateway_data(uint16_t rport, uint32_t ip, const uint8_t *d, size_t n, uint32_t now_ms);
 void gateway_closed(uint16_t rport);
-void gateway_poll(uint32_t now_ms);                        /* RS485 bytes in, modbus_poll */
+void gateway_poll(uint32_t now_ms);                        /* the line's bytes in, modbus_poll */
 /* The write list or the line settings changed: re-decide may_write per client, and re-open the
- * line if its speed or format changed. */
+ * line if its port, speed or format changed. */
 void gateway_settings(const cfg_t *cfg);
 void gateway_stats(mb_stats_t *s, uint8_t *clients);
 /* Client i (0 .. MB_CLIENTS-1): false if the slot is free. */

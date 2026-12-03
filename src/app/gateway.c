@@ -4,12 +4,13 @@
 #include <string.h>
 #include "acl.h"
 #include "uart.h"
+_Static_assert(CFG_LINE_RS485 == LINE_RS485 && CFG_LINE_RS232 == LINE_RS232, "config.h's and uart.h's port numbers");
 
 static modbus_t mb;
 static net_t *gw_net;
 static const cfg_t *gw_cfg;
 static uint32_t line_baud;
-static uint8_t line_format;
+static uint8_t line_format, line_which;
 static struct { bool used; uint16_t rport; uint32_t ip; bool may_write; } cl[MB_CLIENTS];
 static uint32_t seen_timeouts, seen_replies;
 static uint8_t timeouts_in_a_row;
@@ -25,7 +26,7 @@ static uint32_t gap_us(const cfg_t *c) {
     return us < 1750u ? 1750u : us;
 }
 
-static size_t io_line(void *ctx, const uint8_t *d, size_t n) { (void)ctx; return rs485_write(d, n); }
+static size_t io_line(void *ctx, const uint8_t *d, size_t n) { (void)ctx; return line_write(d, n); }
 static void io_reply(void *ctx, int client, const uint8_t *d, size_t n) {
     (void)ctx;
     if (client < 0 || client >= MB_CLIENTS || !cl[client].used) return;
@@ -44,8 +45,9 @@ static void line_settings(const cfg_t *c) {
     mb.timeout_ms = c->rs485_timeout_ms;
     mb.gap_us = gap_us(c);
     mb.turn_us = (uint32_t)c->rs485_turn_ms * 1000u;
-    if (c->rs485_baud != line_baud || c->rs485_format != line_format) {
-        rs485_init(c->rs485_baud, c->rs485_format);
+    if (c->line != line_which || c->rs485_baud != line_baud || c->rs485_format != line_format) {
+        line_init(c->line, c->rs485_baud, c->rs485_format);
+        line_which = c->line;
         line_baud = c->rs485_baud;
         line_format = c->rs485_format;
     }
@@ -56,7 +58,7 @@ void gateway_init(net_t *net, const cfg_t *cfg) {
     gw_cfg = cfg;
     static const mb_io_t io = {io_line, io_reply, io_local, NULL};
     modbus_init(&mb, &io, cfg->rs485_timeout_ms, gap_us(cfg));
-    line_baud = 0;                                           /* forces the first rs485_init */
+    line_baud = 0;                                           /* forces the first line_init */
     line_settings(cfg);
     memset(cl, 0, sizeof cl);
     seen_timeouts = seen_replies = 0;
@@ -97,8 +99,8 @@ void gateway_closed(uint16_t rport) {
 void gateway_poll(uint32_t now_ms) {
     uint8_t buf[64];
     size_t n;
-    while ((n = rs485_read(buf, sizeof buf)) > 0) modbus_from_line(&mb, buf, n);
-    modbus_poll(&mb, now_ms, rs485_quiet_us(), rs485_tx_idle());
+    while ((n = line_read(buf, sizeof buf)) > 0) modbus_from_line(&mb, buf, n);
+    modbus_poll(&mb, now_ms, line_quiet_us(), line_tx_idle());
     if (mb.s.replies != seen_replies) { seen_replies = mb.s.replies; timeouts_in_a_row = 0; }
     if (mb.s.timeouts != seen_timeouts) {
         uint32_t t = timeouts_in_a_row + (mb.s.timeouts - seen_timeouts);
