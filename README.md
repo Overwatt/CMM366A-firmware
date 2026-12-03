@@ -5,13 +5,13 @@ controller (here an HSC941) to WiFi. The stock firmware talks to the vendor's cl
 firmware stays on the local network:
 
 - a **Modbus TCP gateway** on port 502: clients on the LAN reach the controller's Modbus RTU
-  (RS485), one request on the line at a time;
+  (RS485, or RS232 by a setting), one request on the line at a time;
 - **MQTT** to your broker, with **Home Assistant discovery**: the controller's 110 values and a
   "Controller link" show up as one "Generator" device;
 - a **settings page** on port 80, and a **USB console**, to set it up.
 
-Project 1 was the gateway; project 2 added MQTT with Home Assistant discovery; updates over WiFi
-come later.
+Project 1 was the gateway; project 2 added MQTT with Home Assistant discovery; then a setting
+let the controller's line use the RS232 port. Updates over WiFi come later.
 The hardware findings are in [NOTES.md](NOTES.md); the design is in
 [docs/superpowers/specs/](docs/superpowers/specs/).
 
@@ -19,11 +19,14 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
 
 - **Writes reach the controller only from listed addresses.** A client may write (anything but
   function codes 1, 2, 3, 4 and 43/14) only if its IP is in the write list. With the list empty,
-  nobody may write. Others get exception 01, and the request never reaches RS485.
+  nobody may write. Others get exception 01, and the request never reaches the controller.
 - **The firmware's own Modbus requests are two reads,** FC01 coils 0 to 87 and FC03 registers
   0x0007 to 0x0041, to `poll_unit`, and only while a broker is set. Nothing from MQTT can make it
   send anything else: it subscribes only to Home Assistant's status topic.
 - The relay output (PC0) is never driven. The USB host port's 5 V (PC8) stays off.
+- **One serial port at a time.** With `line rs232`, the RS485 transceiver is held in receive and
+  the firmware never drives the RS485 bus. With `line rs485` (the default), the RS232 port is
+  never driven.
 - The WiFi password, the web password and the MQTT password are never shown, by the console or
   the page.
 - **MQTT is plain** (no TLS): the broker's password crosses the network readable. Use a broker
@@ -87,11 +90,18 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
    router (DHCP reservation).
 5. Optional: `mqtt` (see [MQTT and Home Assistant](#mqtt-and-home-assistant)). Then `save`.
 
-Other commands: `status` (WiFi, the gateway's counters, MQTT, the last restart's cause), `show`
-(the settings, never the passwords), `set <name> <value>` (`writers`, `rs485_baud`,
-`rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`,
-`mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`, `poll_s`, `poll_unit`), `mqtt`,
-`mqtt off`, `save`, `factory` (erase the settings), `reset`, `dfu`, `help`.
+Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent and heard, MQTT,
+the last restart's cause), `show` (the settings, never the passwords), `set <name> <value>`
+(`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`,
+`mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_prefix`,
+`poll_s`, `poll_unit`), `mqtt`, `mqtt off`, `save`, `factory` (erase the settings), `reset`,
+`dfu`, `help`.
+
+`line` chooses the controller's port: `rs485` (terminals 8 B(-), 9 A(+), 10 SCR; the default) or
+`rs232` (terminals 11 RX, 12 TX, 13 GND). The four `rs485_*` settings (speed, format, reply
+timeout, turnaround) apply to whichever port `line` chooses. A change takes effect at once; a
+request on the line at that moment gets no reply, and its client gets exception 0B. `status`
+counts the bytes sent and heard on the line: if nothing is ever heard, check the wiring.
 
 In a debug build only (see Build): `modlog`, the last 4 KB to and from the WiFi module, and
 `module off`, which cuts the module's power (the firmware should notice within about 25 s and
@@ -106,12 +116,12 @@ passes on only about 5 clients per port: a 6th connects but its requests never a
 
 ## The page
 
-`http://<board>/` shows the gateway's state: the Modbus TCP clients and counters, the RS485
-line, the WiFi signal. Anyone on the LAN can read it. Saving the line settings, the write list
-or the MQTT settings, or changing the password, asks for the web password; after 5 wrong ones,
-saving is refused for 60 s. The WiFi network is set over USB only, so a mistake on the page
-can't take the board off the network. The page is plain HTTP: change the password from a network
-you trust.
+`http://<board>/` shows the gateway's state: the Modbus TCP clients and counters, the controller
+line (its port, RS485 or RS232, and its settings), the WiFi signal. Anyone on the LAN can read
+it. Saving the line settings, the write list or the MQTT settings, or changing the password,
+asks for the web password; after 5 wrong ones, saving is refused for 60 s. The WiFi network is
+set over USB only, so a mistake on the page can't take the board off the network. The page is
+plain HTTP: change the password from a network you trust.
 
 The MQTT station shows the session's state, the broker, messages published, Home Assistant's
 discovery progress, the controller link and the last good poll; its settings set the broker,
@@ -168,25 +178,33 @@ Worth knowing:
 - **Modbus TCP and MQTT share the WiFi module.** Steady publishing costs Modbus TCP clients next
   to nothing (measured: the median reply 1 ms slower), but the module needs a second of quiet
   after it opens a connection, so each connect to the broker holds one Modbus reply back by
-  about 1.2 s. While the controller doesn't answer, each poll also holds the RS485 line for
-  `rs485_timeout_ms`. Give Modbus clients a timeout of 2 s or more.
+  about 1.2 s. While the controller doesn't answer, each poll also holds the controller's line
+  for `rs485_timeout_ms`. Give Modbus clients a timeout of 2 s or more.
 - **Changing the prefix** leaves the old discovery configs retained on the broker under the old
   prefix: clear them with an MQTT tool.
-- **Going back to project 1's firmware after a `save` loses these settings:** it reads version 1
-  only. After one save it finds the other slot's older save (the settings from before the
-  upgrade); after two or more it starts with defaults. Note them with `show` before you go back
-  (it never shows the passwords: have those to hand), then set them again. The bring-up console
-  (`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
+
+## Going back to older firmware
+
+This firmware saves settings version 3. Project 1's firmware reads version 1 only, project 2's
+versions 1 and 2, so going back to either after a `save` loses the settings: after one save it
+finds the other slot's older save (the settings from before), after two or more it starts with
+defaults. Note them with `show` before you go back (it never shows the passwords: have those to
+hand), then set them again. The bring-up console (`build/bringup.bin`) can also dump the EEPROM:
+`eedump 1024`.
+
+From version 3 on, firmware also reads later versions' saves (new settings are only ever added
+at the end), so going back from a later firmware keeps the settings this one knows.
 
 ## The LEDs
 
 | LED | Meaning |
 |---|---|
 | POWER/ALARM | green while running; red instead when the controller hasn't answered the last 3 requests (clients' and the MQTT polls alike) |
-| RS485 | a short flash for each reply from the controller; lit steady while POWER/ALARM is red |
+| RS485 | with `line rs485`: a short flash for each reply from the controller; lit steady while POWER/ALARM is red |
+| RS232 | the same, with `line rs232` |
 | WIFI | lit once joined and serving; blinking while the module starts or joins; off with no network set |
 | LINK | lit while a Modbus TCP client is connected |
-| USB, RS232 | off (not used yet) |
+| USB | off (not used yet) |
 
 ## Tools
 
