@@ -52,14 +52,21 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
 
 1. `wifi`: the network name, then its password (not echoed). Then `save`.
 2. `webpass`: the web password (asked twice, not echoed), or `webpass new` for a random one,
-   shown once. Changing settings on the page needs it.
+   shown once. Then `save`. Changing settings on the page needs it; `webpass off` clears it,
+   and the page then changes nothing.
 3. `set writers 192.0.2.10, 192.0.2.0/24`: who may write (addresses or subnets). Then `save`.
 4. `status` shows the board's address once it has joined. Give it a fixed address in the
    router (DHCP reservation).
 
-Other commands: `show` (the settings, never the passwords), `set <name> <value>`
-(`rs485_baud`, `rs485_format`, `rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`,
-`module_baud`), `factory` (erase the settings), `reset`, `dfu`, `help`.
+Other commands: `status` (WiFi, the gateway's counters, the last restart's cause), `show` (the
+settings, never the passwords), `set <name> <value>` (`writers`, `rs485_baud`, `rs485_format`,
+`rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`), `save`,
+`factory` (erase the settings), `reset`, `dfu`, `help`. For debugging: `modlog` (the last 4 KB to
+and from the WiFi module, the WiFi password hidden) and `module off` (cut the module's power; the
+firmware should notice within about 25 s and restart it).
+
+The gateway serves 4 Modbus TCP clients at once and closes a 5th. (The WiFi module itself
+passes on only about 5 clients per port: a 6th connects but its requests never arrive.)
 
 ## The page
 
