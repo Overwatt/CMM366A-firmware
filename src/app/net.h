@@ -1,0 +1,112 @@
+/* net.h — drives the WiFi module: power, setup, joining, two TCP servers, the client table, and
+ * a send queue. Pure C: bytes and power go through net_io_t, time comes in as now_ms.
+ * net_rx only takes in what the module says (it writes nothing but a send's payload, when the
+ * module asks for it); net_poll decides and writes. One command or send is in flight at a time. */
+#ifndef NET_H
+#define NET_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "at.h"
+
+#define NET_CLIENTS   8          /* the module's limit */
+#define NET_EARLY     260        /* bytes kept for a client whose CONNECTED hasn't come */
+#define NET_TXBUF     6144       /* queued outgoing data, all clients */
+#define NET_PIECE     1024       /* the most one AT+CIPSEND carries */
+enum { NET_OFF, NET_POWERING, NET_PROBING, NET_SETUP, NET_JOINING, NET_SERVERS, NET_UP, NET_RESTART };
+enum { NET_KIND_UNKNOWN, NET_KIND_MODBUS, NET_KIND_HTTP };
+typedef struct {
+    size_t (*write)(void *ctx, const uint8_t *d, size_t n);   /* to the module: all or 0 */
+    void   (*power)(void *ctx, bool on);                       /* PB0 */
+    void   (*baud)(void *ctx, uint32_t baud);                  /* USART2 speed */
+    void   (*data)(void *ctx, int kind, uint16_t rport, uint32_t ip, const uint8_t *d, size_t n);
+    void   (*closed)(void *ctx, int kind, uint16_t rport);     /* gone, whoever closed it */
+    void   *ctx;
+} net_io_t;
+typedef struct {
+    int      state;
+    int8_t   rssi;           /* dBm, 0 = unknown */
+    uint32_t ip;             /* network order, 0 = none */
+    uint8_t  clients;        /* connected now */
+    uint32_t restarts, cmd_errors, send_errors;
+    uint32_t dropped;        /* clients net closed itself: no CONNECTED within 2 s, early data
+                                overflowed, neither Modbus nor HTTP, or the table was full */
+    bool     no_ssid;        /* no WiFi settings (state stays JOINING, nothing is joined) */
+} net_status_t;
+typedef struct net net_t;    /* defined in net.h so callers can allocate it statically */
+void net_init(net_t *n, const net_io_t *io);
+/* Settings: WiFi, ports, wanted module baud. Takes effect at the next (re)start; WiFi, port and
+ * module baud changes trigger one (the module off for 1 s; not counted in restarts). ssid "" =
+ * don't join (module stays up, servers not opened). */
+void net_configure(net_t *n, const char *ssid, const char *pass, uint16_t mb_port,
+                   uint16_t http_port, uint32_t module_baud);
+void net_start(net_t *n, uint32_t now_ms);           /* power on and go */
+void net_rx(net_t *n, const uint8_t *d, size_t len, uint32_t now_ms);
+void net_poll(net_t *n, uint32_t now_ms);
+/* Queue data for a client (any length; sent in <=1024-byte pieces). False: unknown client or
+ * not enough room for all of it (nothing queued). */
+bool   net_send(net_t *n, uint16_t rport, const uint8_t *d, size_t len);
+size_t net_room(const net_t *n);                      /* bytes net_send would take now */
+void   net_close(net_t *n, uint16_t rport);           /* after its queued data has gone */
+void   net_status(const net_t *n, net_status_t *s);
+int    net_kind(const net_t *n, uint16_t rport);
+
+/* ---- Private: the fields below are for net.c only. ---- */
+struct net_client {
+    bool     used;
+    bool     connected;          /* CONNECTED came: ip is known */
+    bool     closing;            /* net_close: AT+CIPSTOP once its queue is empty */
+    uint8_t  kind;
+    uint16_t rport;
+    uint32_t ip;
+    uint32_t t_new;              /* when its DATA came first (CONNECTED is due within 2 s) */
+    uint16_t early_n;
+    uint8_t  early[NET_EARLY];   /* bytes held until both ip and kind are known */
+};
+struct net {
+    net_io_t io;
+    at_rx_t  rx;
+    char     ssid[33], pass[65];
+    uint16_t mb_port, http_port;
+    uint32_t module_baud;
+    int      state;
+    uint8_t  step;               /* where SETUP, JOINING or SERVERS is */
+    uint32_t now, t_state;       /* t_state: when the state (or its wait) began */
+    uint32_t off_ms;             /* RESTART: how long the module stays off */
+    uint32_t backoff_ms;         /* off time at the next fault restart */
+    uint32_t t_rx, t_poll, t_up; /* the module's last byte; last WJAPS or WJAP?; UP since */
+    uint32_t baud;               /* USART2 now */
+    uint8_t  probe_fails;        /* power-up: AT probes unanswered */
+    bool     uart_tried;         /* AT+UART sent for this module_baud */
+    uint8_t  tries;              /* SERVERS: CIPSTART failures for this server */
+    bool     changed;            /* net_configure changed something: restart */
+    /* the one command or send in flight */
+    uint8_t  cmd;                /* what (net.c's C_ codes); 0 = none */
+    uint8_t  result;             /* its OK or ERROR, taken in by net_rx, acted on by net_poll */
+    uint8_t  fails;              /* commands failed in a row */
+    bool     got;                /* the reply line wanted came */
+    bool     prompted;           /* a send's '>' came and its bytes went */
+    bool     settle_after;       /* this command can stall the module: probe after it */
+    bool     err_ok;             /* an ERROR is an answer, not a failure (CIPSTOP) */
+    bool     settle;             /* probe with AT before the next command */
+    uint32_t t_cmd, cmd_ms;
+    uint8_t  probes, answers;    /* AT probes sent and answered (OK or ERROR) */
+    bool     probe_ok;
+    uint32_t t_probe, t_ok;
+    uint16_t cmd_rport;          /* the client an AT+CIPSTOP is for */
+    /* clients, and those waiting for an AT+CIPSTOP */
+    struct net_client cl[NET_CLIENTS];
+    struct { uint16_t rport; uint8_t id, alt; } stops[NET_CLIENTS];   /* alt: the id to try on ERROR */
+    uint8_t  nstops;
+    /* sending: records of rport (2), length (2), bytes; oldest first */
+    uint8_t  q[NET_TXBUF];
+    size_t   qn;
+    uint8_t  piece[NET_PIECE];   /* taken from the queue for the send in flight (and its retry) */
+    uint16_t piece_n, piece_rport;
+    uint8_t  piece_id, piece_tries;
+    /* status */
+    int8_t   rssi;
+    uint32_t ip;
+    uint32_t restarts, cmd_errors, send_errors, dropped;
+};
+#endif
