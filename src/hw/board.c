@@ -7,12 +7,20 @@ static volatile uint32_t ms_ticks;
 void SysTick_Handler(void) { ms_ticks++; }
 uint32_t board_ms(void) { return ms_ticks; }
 uint32_t tusb_time_millis_api(void) { return ms_ticks; }
-/* Milliseconds times 1000 plus the SysTick count within the millisecond: wraps cleanly at 2^32 us
- * (71 min). SysTick has the highest priority, so ms_ticks is current even inside other IRQs. */
-uint32_t board_us(void) {
-    uint32_t ms, val;
-    do { ms = ms_ticks; val = SysTick->VAL; } while (ms != ms_ticks);
-    return ms * 1000u + (SysTick->LOAD + 1u - val) / 120u;
+/* TIM2 is a 32-bit timer: run it free at 1 MHz, so the count is the time in microseconds and
+ * wraps cleanly at 2^32 (71 min). One register read: no race with any interrupt. */
+uint32_t board_us(void) { return TIM2->CNT; }
+
+static void us_timer_init(void) {
+    RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;
+    (void)RCC->APB1ENR;
+    TIM2->CR1 = 0;
+    TIM2->PSC = 2u * BOARD_PCLK1 / 1000000u - 1u;   /* APB1 /4, so its timers run at 2 x 30 MHz */
+    TIM2->ARR = 0xFFFFFFFFu;
+    TIM2->CNT = 0;
+    TIM2->EGR = TIM_EGR_UG;                         /* load the prescaler now */
+    TIM2->SR = 0;
+    TIM2->CR1 = TIM_CR1_CEN;
 }
 
 static bool hse_ok;
@@ -100,6 +108,7 @@ void board_init(void) {
     clock_init();
     SysTick_Config(SystemCoreClock / 1000);
     NVIC_SetPriority(SysTick_IRQn, 0);
+    us_timer_init();
     gpio_init();
 }
 

@@ -158,7 +158,9 @@ uint32_t rs485_errors(void) { return r_errors; }
 bool rs485_tx_idle(void) { return !r_sending && ring_used(&rtx) == 0; }
 uint32_t rs485_quiet_us(void) {
     if (r_sending) return 0;
-    return board_us() - r_last_us;
+    uint32_t last = r_last_us;     /* read before the clock: a byte arriving between the two reads
+                                      must not make the difference wrap to ~4e9 (a false silence) */
+    return board_us() - last;
 }
 
 size_t rs485_write(const uint8_t *d, size_t n) {

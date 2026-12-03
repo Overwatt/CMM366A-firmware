@@ -11,9 +11,9 @@
 #define BOARD_PCLK1 30000000u            /* APB1: USART2 */
 #define BOARD_PCLK2 60000000u            /* APB2: USART6 */
 
-void     board_init(void);                /* call first: clocks, SysTick, GPIO */
+void     board_init(void);                /* call first: clocks, SysTick, TIM2, GPIO */
 uint32_t board_ms(void);                  /* since start, wraps after 49 days */
-uint32_t board_us(void);                  /* free-running microseconds (wraps after 71 min) */
+uint32_t board_us(void);                  /* free-running microseconds from TIM2 (wraps after 71 min) */
 bool     board_hse_ok(void);              /* the 8 MHz crystal started */
 
 enum { LED_ALARM, LED_WIFI, LED_LINK, LED_RS232, LED_COUNT };
