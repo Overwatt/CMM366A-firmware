@@ -119,7 +119,9 @@ and never a write.
 - **WiFi name and password only over USB**, so a mistake on the page can't take the board off the network.
 - With no web password set, `POST` routes refuse, and the page says to set one over USB.
 - The password is stored as a 16-byte random salt plus an iterated HMAC-SHA256
-  (10,000 rounds). The check is constant-time.
+  (1,000 rounds, about 80 ms on the board, so the main loop barely pauses). The check is
+  constant-time. The lockout is what stops guessing, and anyone who can read the EEPROM also
+  has the WiFi password.
 - After 5 wrong passwords, every `POST` is refused for 60 s.
 - Requests are at most 2 KB. Anything else gets 400 or 404.
 
