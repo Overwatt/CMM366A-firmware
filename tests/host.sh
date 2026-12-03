@@ -15,4 +15,5 @@ t modbus -Isrc/lib tests/test_modbus.c src/lib/modbus.c
 t acl    -Isrc/lib tests/test_acl.c src/lib/acl.c src/lib/ip4.c
 t sha256 -Isrc/lib tests/test_sha256.c src/lib/sha256.c
 t config -Isrc/lib -Isrc/app tests/test_config.c src/app/config.c src/lib/acl.c src/lib/ip4.c
+t at     -Isrc/lib -Isrc/app tests/test_at.c src/app/at.c src/lib/ip4.c
 exit $fail
