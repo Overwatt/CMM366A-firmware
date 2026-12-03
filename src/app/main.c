@@ -21,6 +21,7 @@
 #include "mqtt.h"
 #include "poll.h"
 #include "ha.h"
+#include "relay.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -40,20 +41,46 @@ static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
 
+/* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
+ * (tests/host.sh checks). With relay_control off, PC0 stays an input, as in every build before
+ * relay_control existed. */
+static void relay_follow(void) {      /* the setting into effect (at start and on each change) */
+    bool want = cfg.relay_control == CFG_RELAY_ON;
+    if (want == rl.control) return;
+    relay_control(&rl, want);         /* off also releases */
+    board_relay_enable(want);         /* on: an output, low; off: low, then an input */
+}
+static int relay_switch(bool on) {    /* the page and the console: RELAY_DONE or RELAY_REFUSED */
+    int r = relay_set(&rl, on);
+    board_relay(rl.on);
+    return r;
+}
+static void relay_mqtt(void) {        /* a command from the broker, if one came */
+    uint8_t p[MQTT_CMD_MAX];
+    size_t n;
+    bool retained;
+    if (!mqtt_take_command(&mq, p, &n, &retained)) return;
+    relay_command(&rl, p, n, retained);
+    board_relay(rl.on);
+}
+
 /* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
- * prefix starts discovery afresh (mqtt reconnects, as its subscription changed). */
+ * prefix or a relay_control
+ * change starts discovery afresh (mqtt reconnects, as its subscriptions changed). */
 static void mqtt_apply(void) {
     if (strcmp(ha.prefix, cfg.mqtt_prefix)) ha_init(&ha, node, cfg.mqtt_prefix);
-    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX];
+    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], cmd[MQTT_TOPIC_MAX] = "";
     ha_topic(&ha, "status", will, sizeof will);
     snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
-    mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, "", board_ms());
+    if (cfg.relay_control == CFG_RELAY_ON) ha_topic(&ha, "relay/set", cmd, sizeof cmd);   /* subscribed only while on */
+    mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, cmd, board_ms());
     poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
 }
 
-/* The settings in effect, applied live: the gateway (write list, the controller's line), the module (WiFi,
+/* The settings in effect, applied live: the relay (relay_control), the gateway (write list, the controller's line), the module (WiFi,
  * ports, speed; net restarts the module only if one of those changed), MQTT and polling. */
 static void apply(void) {
+    relay_follow();
     gateway_settings(&cfg);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
     mqtt_apply();
@@ -200,6 +227,7 @@ static void cmd_status(int argc, char **argv) {
     console_printf("serial errors: module %lu, %s %lu\r\n", (unsigned long)mod_uart_errors(), port,
                    (unsigned long)line_errors());
     console_printf("line: %s, sent %lu bytes, heard %lu\r\n", port, (unsigned long)sent, (unsigned long)heard);
+    console_printf("relay: %s\r\n", !rl.control ? "not in use (control off)" : rl.on ? "on (control on)" : "off (control on)");
     static const char *const from[] = {"loaded", "defaults (none saved)", "defaults (stock's settings erased)",
                                        "defaults (EEPROM read failed)"};
     static const char *const states[] = {"off", "powering on", "probing", "setting up", "joining",
@@ -254,6 +282,16 @@ static void cmd_set(int argc, char **argv) {
     dirty = true;
     apply();
     console_printf("ok (in effect now; type save to keep it after a restart)\r\n");
+}
+
+static void cmd_relay(int argc, char **argv) {
+    bool on = argc == 2 && !strcmp(argv[1], "on");
+    if (argc != 2 || (!on && strcmp(argv[1], "off"))) { console_printf("usage: relay on|off\r\n"); return; }
+    if (relay_switch(on) != RELAY_DONE) {
+        console_printf("relay control is off: set relay_control on first (save keeps it)\r\n");
+        return;
+    }
+    console_printf("relay %s\r\n", on ? "on" : "off");
 }
 
 static char wifi_ssid[CFG_SSID_MAX + 1];
@@ -452,9 +490,10 @@ static const console_cmd_t commands[] = {
 #ifdef TEST_HANG
     {"hang",   "              TEST BUILD: stop feeding the watchdog", cmd_hang},
 #endif
-    {"status", "              uptime, clock, memory, serial errors, MQTT, settings", cmd_status},
+    {"status", "              uptime, clock, memory, serial errors, the relay, MQTT, settings", cmd_status},
     {"show",   "              the settings (never the passwords)", cmd_show},
     {"set",    "<name> <value> change a setting (see show for names)", cmd_set},
+    {"relay",  "on|off        switch the relay (needs relay_control on)", cmd_relay},
     {"wifi",   "              set the WiFi network and password (asks; no echo)", cmd_wifi},
     {"save",   "              keep the settings after a restart", cmd_save},
     {"factory","              erase all settings (asks)", cmd_factory},
@@ -475,6 +514,7 @@ int main(void) {
     board_init();
     eeprom_init();
     origin = settings_load(&cfg);
+    relay_follow();                        /* off at every start; PC0 enabled (released) if relay_control is on */
     mod_uart_init(cfg.module_baud);
     gateway_init(&net, &cfg);              /* also opens the controller's line */
     static const net_io_t io = {io_write, io_room, io_power, io_baud, io_data, io_closed, io_broker, NULL};
@@ -517,6 +557,7 @@ int main(void) {
 #endif
         gateway_poll(board_ms());          /* poll's replies come from here */
         poll_tick(&pl, board_ms());
+        relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
         ha_tick(&ha, &mq, &pl, &rl, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
         net_status(&net, &ns);

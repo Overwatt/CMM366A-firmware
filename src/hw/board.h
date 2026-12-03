@@ -1,8 +1,8 @@
 /* board.h — the CMM366A-WiFi board: clocks, time, pins, LEDs, module power, watchdog, and the
  * restart into the ROM bootloader (USB DFU). Pin facts are in NOTES.md ("Pin map").
  *
- * Never driven here: PC0 (the relay) stays an input. PC8 (USB host 5 V, low = on) is driven
- * high, off. */
+ * PC0 (the relay, active high, held low by a pull-down) is an input from reset until main
+ * enables it, only while relay_control is on. PC8 (USB host 5 V, low = on) is driven high, off. */
 #ifndef BOARD_H
 #define BOARD_H
 #include <stdbool.h>
@@ -21,6 +21,9 @@ void board_led(int led, bool on);
 
 void board_module_power(bool on);         /* PB0: the WiFi module's supply */
 void board_rs485_transmit(bool on);       /* PB12: low = transmit (used by uart.c) */
+/* PC0, the relay. Only main.c calls these (tests/host.sh checks). */
+void board_relay_enable(bool on);         /* true: PC0 an output, low (off); false: low, then an input */
+void board_relay(bool on);                /* drives PC0 while enabled; does nothing otherwise */
 
 void board_watchdog_start(void);          /* independent watchdog, about 2 s */
 void board_watchdog_feed(void);

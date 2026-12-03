@@ -85,6 +85,17 @@ void board_led(int led, bool on) {
 void board_module_power(bool on) { pin_write(1, 0, on); }
 void board_rs485_transmit(bool on) { pin_write(1, 12, !on); }
 
+static bool relay_enabled;               /* PC0 is an output (relay_control on) */
+void board_relay_enable(bool on) {
+    if (on) { pin_out(2, 0, 0); relay_enabled = true; return; }
+    relay_enabled = false;
+    pin_write(2, 0, 0);                  /* released first */
+    GPIOC->MODER &= ~(3u << (2 * 0));    /* then an input: the pull-down holds it off */
+}
+void board_relay(bool on) {
+    if (relay_enabled) pin_write(2, 0, on);
+}
+
 static void gpio_init(void) {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN | RCC_AHB1ENR_GPIOBEN | RCC_AHB1ENR_GPIOCEN
                   | RCC_AHB1ENR_GPIODEN | RCC_AHB1ENR_GPIOHEN;
