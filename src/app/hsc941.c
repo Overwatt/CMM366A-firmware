@@ -64,7 +64,7 @@ const hsc_entity_t hsc_entities[HSC_COUNT] = {
     {"common_alarm",                      "Common alarm",                          HSC_COIL, 0,      0, false, NULL,  "problem",         NULL,               HSC_CORE},
     {"common_warning",                    "Common warning",                        HSC_COIL, 1,      0, false, NULL,  "problem",         NULL,               HSC_CORE},
     {"common_shutdown",                   "Common shutdown",                       HSC_COIL, 2,      0, false, NULL,  "safety",          NULL,               HSC_CORE},
-    {"gen_on_load",                       "Generator on load",                     HSC_COIL, 7,      0, false, NULL,  "running",         NULL,               HSC_CORE},
+    {"gen_on_load",                       "On load",                               HSC_COIL, 7,      0, false, NULL,  "running",         NULL,               HSC_CORE},
     {"emergency_stop",                    "Emergency stop",                        HSC_COIL, 8,      0, false, NULL,  "safety",          NULL,               0},
     {"overspeed_shutdown",                "Overspeed shutdown",                    HSC_COIL, 9,      0, false, NULL,  "safety",          NULL,               0},
     {"underspeed_shutdown",               "Underspeed shutdown",                   HSC_COIL, 10,     0, false, NULL,  "safety",          NULL,               0},
