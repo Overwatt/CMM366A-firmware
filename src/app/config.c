@@ -127,26 +127,35 @@ bool cfg_decode(const uint8_t in[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
     return ok;
 }
 
+/* Which valid slot is newer: 0, 1, or -1 for neither (serial-number arithmetic on seq). */
+static int newest(bool va, uint32_t sa, bool vb, uint32_t sb)
+{
+    if (va && (!vb || (int32_t)(sa - sb) >= 0)) return 0;
+    return vb ? 1 : -1;
+}
+
 int cfg_pick(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], cfg_t *c, uint32_t *seq)
 {
     cfg_t ca, cb; uint32_t sa = 0, sb = 0;
     bool va = cfg_decode(a, &ca, &sa), vb = cfg_decode(b, &cb, &sb);
-    int r = -1;
-    if (va && (!vb || (int32_t)(sa - sb) >= 0)) { *c = ca; *seq = sa; r = 0; }
-    else if (vb) { *c = cb; *seq = sb; r = 1; }
+    int r = newest(va, sa, vb, sb);
+    if (r == 0) { *c = ca; *seq = sa; }
+    else if (r == 1) { *c = cb; *seq = sb; }
     else { cfg_defaults(c); *seq = 0; }
     wipe(&ca, sizeof ca);               /* they held the WiFi password */
     wipe(&cb, sizeof cb);
     return r;
 }
 
+/* One decode copy rather than cfg_pick's two: this runs under the page's deepest stack. */
 int cfg_save_slot(const uint8_t a[CFG_SLOT_SIZE], const uint8_t b[CFG_SLOT_SIZE], uint32_t *next)
 {
-    cfg_t c; uint32_t s;
-    int newest = cfg_pick(a, b, &c, &s);
-    wipe(&c, sizeof c);                 /* it held the WiFi password */
-    *next = newest < 0 ? 1 : s + 1;
-    return newest == 0 ? 1 : 0;
+    cfg_t t; uint32_t sa = 0, sb = 0;
+    bool va = cfg_decode(a, &t, &sa), vb = cfg_decode(b, &t, &sb);
+    wipe(&t, sizeof t);                 /* it held the WiFi password */
+    int r = newest(va, sa, vb, sb);
+    *next = r == 0 ? sa + 1 : r == 1 ? sb + 1 : 1;
+    return r == 0 ? 1 : 0;
 }
 
 static bool fail(char *err, size_t n, const char *msg)
