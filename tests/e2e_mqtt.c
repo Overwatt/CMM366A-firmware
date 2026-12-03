@@ -23,6 +23,7 @@ static bool opened;
 static mqtt_t m;
 static poll_t p;
 static ha_t h;
+static relay_t rl;
 
 static uint32_t ms(void)
 {
@@ -122,7 +123,7 @@ int main(int argc, char **argv)
         }
         fake_answer(seq++);
         poll_tick(&p, now);
-        ha_tick(&h, &m, &p, now);
+        ha_tick(&h, &m, &p, &rl, now);
         mqtt_poll(&m, now, true);
         if (m.state != last_state) {
             mqtt_status_t s;

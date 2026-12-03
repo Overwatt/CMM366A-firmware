@@ -38,6 +38,7 @@ static mqtt_t mq;                     /* the MQTT session, over net's broker soc
 static poll_t pl;                     /* the two reads (poll.c builds them) */
 static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
+static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
 
 /* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
  * prefix starts discovery afresh (mqtt reconnects, as its subscription changed). */
@@ -163,8 +164,11 @@ static void mqtt_line(void) {
     if (s.state == MQTT_WAIT && !mq.link) snprintf(what, sizeof what, "waiting for WiFi");
     else if (s.state == MQTT_WAIT) snprintf(what, sizeof what, "%s, next try in %lu s", s.why ? mqtt_why_text(s.why) : "waiting",
                                             (unsigned long)(s.retry_ms + 999) / 1000);
-    else if (s.state == MQTT_UP) snprintf(what, sizeof what, "connected, discovery %u/%u", ha.next < HA_ENTITIES ? ha.next : HA_ENTITIES,
-                                          HA_ENTITIES);
+    else if (s.state == MQTT_UP) {
+        unsigned sent, total;
+        ha_progress(&ha, &sent, &total);
+        snprintf(what, sizeof what, "connected, discovery %u/%u", sent, total);
+    }
     else snprintf(what, sizeof what, "%s", mqtt_state_text(s.state));
     const char *ctl = pl.have && pl.online ? "online" : pl.fails >= POLL_OFFLINE_AFTER ? "offline (no answer)" : "not yet polled";
     char good[24] = "never";
@@ -513,7 +517,7 @@ int main(void) {
 #endif
         gateway_poll(board_ms());          /* poll's replies come from here */
         poll_tick(&pl, board_ms());
-        ha_tick(&ha, &mq, &pl, board_ms());  /* at most one message, sent by mqtt_poll */
+        ha_tick(&ha, &mq, &pl, &rl, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
         net_status(&net, &ns);
         mqtt_poll(&mq, board_ms(), ns.state == NET_UP);

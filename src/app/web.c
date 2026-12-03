@@ -98,10 +98,12 @@ static size_t mqtt_json(char *out, size_t cap, size_t at) {
     at = put_str(out, cap, at, w_cfg->mqtt_user);
     at = put(out, cap, at, ",\"node\":");
     at = put_str(out, cap, at, w_ha->node);
+    unsigned sent, total;
+    ha_progress(w_ha, &sent, &total);
     at = put(out, cap, at, ",\"published\":%lu,\"connects\":%lu,\"discovery\":%u,\"entities\":%u,"
              "\"poll\":{\"on\":%s,\"online\":%s,\"known\":%s,\"age\":",
              (unsigned long)s.published, (unsigned long)s.connects,
-             up ? (w_ha->next < HA_ENTITIES ? w_ha->next : HA_ENTITIES) : 0, HA_ENTITIES, w_pl->on ? "true" : "false",
+             up ? sent : 0, total, w_pl->on ? "true" : "false",
              w_pl->have && w_pl->online ? "true" : "false",
              w_pl->have || w_pl->fails >= POLL_OFFLINE_AFTER ? "true" : "false");
     if (w_pl->have) at = put(out, cap, at, "%lu", (unsigned long)((t - w_pl->t_good) / 1000));

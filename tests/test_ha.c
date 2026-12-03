@@ -30,6 +30,7 @@ static void test_topics(void)
     for (int i = 0; i < HSC_COUNT && coil < 0; i++) if (hsc_entities[i].type == HSC_COIL) coil = i;
     assert(ha_config_topic(&h, coil, t, sizeof t) && !strcmp(t, "homeassistant/binary_sensor/cmm366a_509959/common_alarm/config"));
     assert(ha_config_topic(&h, HSC_COUNT, t, sizeof t) && !strcmp(t, "homeassistant/binary_sensor/cmm366a_509959/controller_link/config"));
+    assert(ha_config_topic(&h, HA_RELAY, t, sizeof t) && !strcmp(t, "homeassistant/switch/cmm366a_509959/relay/config"));
     assert(ha_config_topic(&h, HA_ENTITIES, t, sizeof t) == 0);
     ha_init(&h, "cmm366a_509959", "abcdefghijklmnopqrstuvwxyz012345");   /* the longest prefix */
     for (int i = 0; i < HA_ENTITIES; i++) assert(ha_config_topic(&h, i, t, sizeof t));
@@ -47,13 +48,14 @@ static void test_configs(void)
         assert(n > 0 && n < HA_CONFIG_MAX && n == strlen(c[i]) && json_ok(c[i], n));
         if (n > longest) longest = n;
         char u[80];
-        snprintf(u, sizeof u, "\"uniq_id\":\"cmm366a_509959_%s\"", i < HSC_COUNT ? hsc_entities[i].key : "controller_link");
+        snprintf(u, sizeof u, "\"uniq_id\":\"cmm366a_509959_%s\"", 
+                 i < HSC_COUNT ? hsc_entities[i].key : i == HA_LINK ? "controller_link" : "relay");
         assert(strstr(c[i], u));
         for (int k = 0; k < i; k++) {                       /* unique ids all different */
             const char *a = strstr(c[i], "\"uniq_id\":"), *b = strstr(c[k], "\"uniq_id\":");
             assert(strncmp(a, b, strcspn(a, ",")) || strcspn(a, ",") != strcspn(b, ","));
         }
-        if (i == HSC_COUNT) continue;
+        if (i >= HSC_COUNT) continue;
         const hsc_entity_t *e = &hsc_entities[i];
         assert(!!strstr(c[i], "\"en\":false") == !(e->flags & HSC_CORE));
         assert(!!strstr(c[i], "\"ent_cat\":\"diagnostic\"") == !!(e->flags & HSC_DIAG));
@@ -70,6 +72,10 @@ static void test_configs(void)
         "{\"~\":\"cmm366a/cmm366a_509959\",\"name\":\"Controller link\",\"uniq_id\":\"cmm366a_509959_controller_link\","
         "\"stat_t\":\"~/controller\",\"pl_on\":\"online\",\"pl_off\":\"offline\",\"dev_cla\":\"connectivity\","
         "\"avty_t\":\"~/status\",\"dev\":{\"ids\":[\"cmm366a_509959\"],\"name\":\"Generator\",\"mf\":\"SmartGen\",\"mdl\":\"HSC941\"}}"));
+    assert(!strcmp(c[HA_RELAY],
+        "{\"~\":\"cmm366a/cmm366a_509959\",\"name\":\"CMM relay\",\"uniq_id\":\"cmm366a_509959_relay\","
+        "\"cmd_t\":\"~/relay/set\",\"stat_t\":\"~/relay\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"avty_t\":\"~/status\","
+        "\"dev\":{\"ids\":[\"cmm366a_509959\"],\"name\":\"Generator\",\"mf\":\"SmartGen\",\"mdl\":\"HSC941\"}}"));
     assert(strstr(c[11], "\"unit_of_meas\":\"\xCE\xA9\""));    /* water_temp_resistance: Ohm in UTF-8 */
     char small[100];
     assert(ha_config(&h, 0, small, sizeof small) == 0);
@@ -105,13 +111,13 @@ static void collect(void)
     outn = 0;
 }
 
-static mqtt_t m; static ha_t h; static poll_t p; static uint32_t now = 0xFFFFFF00u;
+static mqtt_t m; static ha_t h; static poll_t p; static relay_t rl; static uint32_t now = 0xFFFFFF00u;
 /* Passes of the main loop; the fake broker answers every PINGREQ. */
 static void tick(int passes)
 {
     for (int i = 0; i < passes; i++) {
         now++;
-        ha_tick(&h, &m, &p, now);
+        ha_tick(&h, &m, &p, &rl, now);
         mqtt_poll(&m, now, true);
         if (m.ping_out) mqtt_rx(&m, (const uint8_t *)"\xD0\x00", 2, now);
     }
@@ -135,15 +141,20 @@ static void test_flow(void)
     connect();
     tick(400);
     collect();
-    /* online, then 111 configs (retained), nothing else yet: the controller isn't known */
+    /* online, then every config (retained; the relay's empty: control off), nothing else yet: the controller isn't known */
     assert(Q.n == 1 + HA_ENTITIES);
     assert(!strcmp(Q.topic[0], "cmm366a/cmm366a_509959/status") && !strcmp(Q.payload[0], "online") && Q.retain[0]);
     for (int i = 0; i < HA_ENTITIES; i++) {
         char t[MQTT_TOPIC_MAX];
         ha_config_topic(&h, i, t, sizeof t);
-        assert(!strcmp(Q.topic[1 + i], t) && Q.retain[1 + i] && json_ok(Q.payload[1 + i], strlen(Q.payload[1 + i])));
+        assert(!strcmp(Q.topic[1 + i], t) && Q.retain[1 + i]);
+        if (i == HA_RELAY) assert(Q.payload[1 + i][0] == 0);     /* removes the switch, if ever announced */
+        else assert(json_ok(Q.payload[1 + i], strlen(Q.payload[1 + i])));
     }
     assert(h.next == HA_ENTITIES);
+    unsigned sent, total;
+    ha_progress(&h, &sent, &total);
+    assert(sent == HA_ENTITIES - 1 && total == HA_ENTITIES - 1);  /* 111: no switch */
     /* the first good poll: controller online, then the state */
     p.have = true; p.online = true; p.snap.regs[0] = 231;
     tick(5);
@@ -184,9 +195,54 @@ static void test_flow(void)
     tick(HA_STATE_MS + 5); collect(); assert(Q.n == 0);
 }
 
+static void test_relay_flow(void)
+{
+    memset(&rl, 0, sizeof rl);
+    relay_control(&rl, true);
+    mqtt_init(&m, &io);
+    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
+                   "homeassistant/status", "cmm366a/cmm366a_509959/relay/set", now);
+    ha_init(&h, "cmm366a_509959", "homeassistant");
+    memset(&p, 0, sizeof p);
+    p.on = true;
+    outn = 0;
+    connect();
+    tick(400);
+    collect();
+    /* online, every config with the switch's, then the relay's state; the controller isn't known */
+    assert(Q.n == 1 + HA_ENTITIES + 1);
+    char t[MQTT_TOPIC_MAX];
+    ha_config_topic(&h, HA_RELAY, t, sizeof t);
+    assert(!strcmp(Q.topic[1 + HA_RELAY], t) && Q.retain[1 + HA_RELAY] && strstr(Q.payload[1 + HA_RELAY], "\"name\":\"CMM relay\""));
+    assert(!strcmp(Q.topic[1 + HA_ENTITIES], "cmm366a/cmm366a_509959/relay") && !strcmp(Q.payload[1 + HA_ENTITIES], "OFF"));
+    assert(Q.retain[1 + HA_ENTITIES]);
+    unsigned sent, total;
+    ha_progress(&h, &sent, &total);
+    assert(sent == HA_ENTITIES && total == HA_ENTITIES);         /* 112 */
+    /* a change: at once; none: nothing */
+    relay_set(&rl, true);
+    tick(3); collect();
+    assert(Q.n == 1 && !strcmp(Q.payload[0], "ON") && Q.retain[0]);
+    tick(1000); collect(); assert(Q.n == 0);
+    /* Home Assistant restarts: every config, then the state again */
+    static const uint8_t birth[] = "\x30\x1C\x00\x14" "homeassistant/status" "online";
+    mqtt_rx(&m, birth, sizeof birth - 1, now);
+    tick(400); collect();
+    assert(Q.n == HA_ENTITIES + 1 && !strcmp(Q.payload[HA_ENTITIES], "ON"));
+    /* the controller comes online: its link and state; the relay's isn't sent again */
+    p.have = true; p.online = true; p.snap.regs[0] = 231;
+    tick(5); collect();
+    assert(Q.n == 2 && !strcmp(Q.payload[0], "online") && !strncmp(Q.payload[1], "{\"gen_voltage_a\":231,", 21));
+    /* control off (main reconnects MQTT then; here only ha sees it): no relay state any more */
+    relay_control(&rl, false);
+    tick(1000); collect(); assert(Q.n == 0);
+    ha_progress(&h, &sent, &total);
+    assert(sent == HA_ENTITIES - 1 && total == HA_ENTITIES - 1);
+}
+
 int main(void)
 {
-    test_node(); test_topics(); test_configs(); test_flow();
+    test_node(); test_topics(); test_configs(); test_flow(); test_relay_flow();
     puts("OK");
     return 0;
 }
