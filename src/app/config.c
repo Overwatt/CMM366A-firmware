@@ -66,6 +66,14 @@ static uint8_t *put_u8(uint8_t *p, uint8_t v)   { *p++ = v; return p; }
 static uint8_t *put_u16(uint8_t *p, uint16_t v) { *p++ = (uint8_t)v; *p++ = (uint8_t)(v >> 8); return p; }
 static uint8_t *put_u32(uint8_t *p, uint32_t v) { p = put_u16(p, (uint16_t)v); return put_u16(p, (uint16_t)(v >> 16)); }
 static uint8_t *put_bytes(uint8_t *p, const void *s, size_t n) { memcpy(p, s, n); return p + n; }
+/* A string field: the text and its NUL, then zeros to the full width, whatever follows the NUL in RAM. */
+static uint8_t *put_str(uint8_t *p, const char *s, size_t cap)
+{
+    size_t n = strnlen(s, cap - 1);
+    memset(p, 0, cap);
+    memcpy(p, s, n);
+    return p + cap;
+}
 static uint8_t get_u8(const uint8_t **p)   { return *(*p)++; }
 static uint16_t get_u16(const uint8_t **p) { uint16_t v = (uint16_t)(*p)[0] | (uint16_t)((*p)[1] << 8); *p += 2; return v; }
 static uint32_t get_u32(const uint8_t **p) { uint32_t lo = get_u16(p); return lo | ((uint32_t)get_u16(p) << 16); }
@@ -76,8 +84,8 @@ void cfg_encode(const cfg_t *c, uint32_t seq, uint8_t out[CFG_SLOT_SIZE])
     memset(out, 0xFF, CFG_SLOT_SIZE);
     uint8_t *p = out;
     p = put_u32(p, CFG_MAGIC); p = put_u16(p, CFG_VERSION); p = put_u16(p, PAYLOAD_LEN); p = put_u32(p, seq);
-    p = put_bytes(p, c->wifi_ssid, sizeof c->wifi_ssid);
-    p = put_bytes(p, c->wifi_pass, sizeof c->wifi_pass);
+    p = put_str(p, c->wifi_ssid, sizeof c->wifi_ssid);
+    p = put_str(p, c->wifi_pass, sizeof c->wifi_pass);
     p = put_bytes(p, c->web_salt, sizeof c->web_salt);
     p = put_bytes(p, c->web_hash, sizeof c->web_hash);
     p = put_u32(p, c->writers.n);
@@ -187,7 +195,8 @@ static bool text_set(char *dst, size_t cap, const char *v, bool is_pass, char *e
     if (strlen(v) > max) return fail(err, errlen, is_pass ? "wifi_pass: at most 64 characters" : "wifi_ssid: at most 32 characters");
     if (!str_ok(v, strlen(v) + 1, 0, max)) return fail(err, errlen, "only printable ASCII, no commas");
     if (is_pass && v[0] && strlen(v) < 8) return fail(err, errlen, "wifi_pass: 8 to 64 characters, or empty for an open network");
-    memcpy(dst, v, strlen(v) + 1);
+    memset(dst, 0, cap);                /* no tail of the old value */
+    memcpy(dst, v, strlen(v));
     return true;
 }
 

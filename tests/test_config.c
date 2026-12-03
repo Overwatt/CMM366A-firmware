@@ -146,6 +146,28 @@ static void test_set(void)
     assert(!cfg_set(&c, "nonsense", "1", NULL, 0));
 }
 
+static void test_no_stale_tail(void)
+{
+    cfg_t c; cfg_defaults(&c);
+    char e[80]; uint8_t slot[CFG_SLOT_SIZE];
+    const char *vals[] = { "", "ninechars" };
+    for (int k = 0; k < 2; k++) {
+        assert(cfg_set(&c, "wifi_pass", "twentycharpassword1", e, sizeof e));
+        assert(cfg_set(&c, "wifi_ssid", "long-ssid-name-here", e, sizeof e));
+        assert(cfg_set(&c, "wifi_pass", vals[k], e, sizeof e));
+        assert(cfg_set(&c, "wifi_ssid", "s", e, sizeof e));
+        for (size_t i = strlen(c.wifi_pass); i < sizeof c.wifi_pass; i++) assert(c.wifi_pass[i] == 0);
+        for (size_t i = strlen(c.wifi_ssid); i < sizeof c.wifi_ssid; i++) assert(c.wifi_ssid[i] == 0);
+        cfg_encode(&c, 1, slot);
+        for (size_t i = 12 + 33 + strlen(c.wifi_pass); i < 12 + 33 + 65; i++) assert(slot[i] == 0);
+        for (size_t i = 12 + strlen(c.wifi_ssid); i < 12 + 33; i++) assert(slot[i] == 0);
+    }
+    /* garbage after the NUL in RAM never reaches the slot */
+    memset(c.wifi_pass, 'Z', sizeof c.wifi_pass); c.wifi_pass[0] = 0;
+    cfg_encode(&c, 1, slot);
+    for (size_t i = 12 + 33; i < 12 + 33 + 65; i++) assert(slot[i] == 0);
+}
+
 static void test_valid(void)
 {
     cfg_t c; cfg_defaults(&c);
@@ -176,7 +198,7 @@ static void test_show(void)
 int main(void)
 {
     test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick();
-    test_set(); test_valid(); test_show();
+    test_set(); test_no_stale_tail(); test_valid(); test_show();
     puts("OK");
     return 0;
 }
