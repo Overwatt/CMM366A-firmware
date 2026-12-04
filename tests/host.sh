@@ -23,6 +23,7 @@ t modlog -Isrc/lib -Isrc/app tests/test_modlog.c src/app/modlog.c src/app/at.c s
 t blink  -Isrc/app tests/test_blink.c src/app/blink.c
 t relay  -Isrc/app tests/test_relay.c src/app/relay.c
 t inputs -Isrc/app tests/test_inputs.c src/app/inputs.c
+t cmm    -Isrc/lib -Isrc/app tests/test_cmm.c src/app/cmm.c src/app/config.c src/lib/acl.c src/lib/ip4.c
 t hsc941 -Isrc/lib -Isrc/app tests/test_hsc941.c src/app/hsc941.c
 t poll   -Isrc/lib -Isrc/app tests/test_poll.c src/app/poll.c src/app/hsc941.c
 t mqtt_pkt -Isrc/lib -Isrc/app tests/test_mqtt_pkt.c src/app/mqtt_pkt.c
