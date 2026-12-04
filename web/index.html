@@ -126,12 +126,13 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
     <label>Username<input name="mqtt_user" maxlength="64" spellcheck="false" autocomplete="off"><span class="sub">Empty for none.</span></label>
     <label>Broker password<input name="mqtt_pass" type="password" maxlength="64" autocomplete="new-password"><span class="sub" id="mq-passnote">Leave empty to keep it.</span></label>
     <label>Discovery prefix<input name="mqtt_prefix" maxlength="32" spellcheck="false" required></label>
+    <label>Read the controller<select name="poll"><option value="on">Yes, every poll period</option><option value="off">No: other clients read it through the gateway</option></select><span class="sub">No: Home Assistant gets the CMM366A and a link from the gateway's traffic.</span></label>
     <label>Poll every, s<input name="poll_s" type="number" min="1" max="3600" required></label>
     <label>Controller unit<input name="poll_unit" type="number" min="1" max="247" required></label>
    </div>
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
-  <p class="hint">While a broker is set, the gateway reads the controller (two reads, nothing else) and publishes what it reads, with Home Assistant discovery. Nothing from MQTT reaches the controller. MQTT is not encrypted here: use a broker on a network you trust.</p></section>
+  <p class="hint">While a broker is set, the gateway reads the controller (two reads, nothing else) and publishes what it reads, with Home Assistant discovery. With "Read the controller" at No, it sends no reads of its own: Home Assistant gets the CMM366A device (health, counters, settings) and a controller link judged from other clients' requests. Nothing from MQTT reaches the controller. MQTT is not encrypted here: use a broker on a network you trust.</p></section>
  <section id="s-relay" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Relay</h2><p class="say" id="rl-say"></p></div>
   <dl class="facts" id="rl-facts"></dl>
   <form id="f-relay" data-post="relay" hidden><h3>Switch</h3>
@@ -260,11 +261,11 @@ function draw(){
  facts("wf-facts",[["State",WIFI[w.state]||w.state],["Signal",w.rssi?w.rssi+" dBm":"–"],["Address",w.ip||"–"],["Module restarts",num(w.restarts)]]);
  /* MQTT */
  $("mq-say").textContent=!q.on?"Off. Set a broker below, or over USB with mqtt.":
-  q.up?"Connected to "+q.broker+". "+(q.discovery<q.entities?"Sending discovery: "+q.discovery+" of "+q.entities+".":"Home Assistant has all "+q.entities+" entities."):
+  q.up?"Connected to "+q.broker+". "+(q.discovery<q.entities?"Sending discovery: "+q.discovery+" of "+q.entities+".":"Home Assistant has all "+q.entities+" entities."+(qp.from==="gateway"?" Polling is off.":"")):
   "Not connected"+(q.why?": "+q.why:"")+". "+(q.retry?"Next try in "+dur(q.retry)+".":"Now: "+q.state+".");
  facts("mq-facts",[["State",q.up?"connected":q.on?q.state:"off"],["Broker",q.on?q.broker+":"+q.port:"–",q.on&&q.user?"as "+q.user:null],["Device",q.node||"–","in Home Assistant"],
-  ["Published",num(q.published),plural(q.connects||0,"connect","connects")],["Controller",!qp.on?"not polled":qp.online?"online":qp.known?"offline":"not yet polled"],
-  ["Last good poll",qp.age==null?"never":dur(qp.age)+" ago"],["Failed polls",num(qp.failed)]]);
+  ["Published",num(q.published),plural(q.connects||0,"connect","connects")],["Controller",qp.from==="gateway"?(qp.known?(qp.online?"online":"offline")+" (from the gateway)":"not heard lately"):!qp.on?"not polled":qp.online?"online":qp.known?"offline":"not yet polled"],
+  ["Last good poll",qp.from==="gateway"?"polling off":qp.age==null?"never":dur(qp.age)+" ago"],["Failed polls",num(qp.failed)]]);
  /* Write access */
  const nw=cfg?cfg.writers.length:0;
  $("wr-say").textContent=nw?plural(nw,"entry","entries")+" may write. Everyone else may read.":"Nobody may write. Every client may read.";
@@ -293,7 +294,7 @@ function fill(){
  if(!cfg)return;
  const fl=$("f-line");for(const n of ["line","rs485_baud","rs485_format","rs485_timeout_ms","rs485_turn_ms"])if(document.activeElement!==fl[n])fl[n].value=cfg[n];
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
- const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
+ const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
  $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";
  const rc=$("f-relayc").relay_control;if(document.activeElement!==rc)rc.value=cfg.relay_control;
  const fi=$("f-inputs");for(const n of ["input1","input2"])if(document.activeElement!==fi[n])fi[n].value=cfg[n];

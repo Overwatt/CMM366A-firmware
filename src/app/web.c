@@ -17,7 +17,7 @@
 #include "wipe.h"
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status, at most about
-                                    1380 bytes with the MQTT, relay and inputs blocks (net.h's
+                                    1400 bytes with the MQTT, relay and inputs blocks (net.h's
                                     NET_BROKER_KEEP leaves room for one) */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
 /* Send-queue room the page leaves for Modbus replies (net.h's NET_RESERVE). Without it the page
@@ -103,13 +103,15 @@ static size_t mqtt_json(char *out, size_t cap, size_t at) {
     at = put_str(out, cap, at, w_ha->node);
     unsigned sent, total;
     ha_progress(w_ha, &sent, &total);
+    bool from_gw = w_cfg->poll == CFG_POLL_OFF, known, online;   /* the link: the gateway's view while polling is off */
+    if (from_gw) gateway_link(t, &known, &online);
+    else { known = w_pl->have || w_pl->fails >= POLL_OFFLINE_AFTER; online = w_pl->have && w_pl->online; }
     at = put(out, cap, at, ",\"published\":%lu,\"connects\":%lu,\"discovery\":%u,\"entities\":%u,"
-             "\"poll\":{\"on\":%s,\"online\":%s,\"known\":%s,\"age\":",
+             "\"poll\":{\"on\":%s,\"from\":\"%s\",\"online\":%s,\"known\":%s,\"age\":",
              (unsigned long)s.published, (unsigned long)s.connects,
-             up ? sent : 0, total, w_pl->on ? "true" : "false",
-             w_pl->have && w_pl->online ? "true" : "false",
-             w_pl->have || w_pl->fails >= POLL_OFFLINE_AFTER ? "true" : "false");
-    if (w_pl->have) at = put(out, cap, at, "%lu", (unsigned long)((t - w_pl->t_good) / 1000));
+             up ? sent : 0, total, w_pl->on ? "true" : "false", from_gw ? "gateway" : "poll",
+             online ? "true" : "false", known ? "true" : "false");
+    if (w_pl->have && !from_gw) at = put(out, cap, at, "%lu", (unsigned long)((t - w_pl->t_good) / 1000));
     else at = put(out, cap, at, "null");
     return put(out, cap, at, ",\"failed\":%lu}}", (unsigned long)w_pl->failed);
 }
@@ -179,8 +181,8 @@ static void settings_json(void *ctx, char *out, size_t cap) {
     at = put_str(out, cap, at, w_cfg->mqtt_user);
     at = put(out, cap, at, ",\"mqtt_pass_set\":%s,\"mqtt_prefix\":", w_cfg->mqtt_pass[0] ? "true" : "false");
     at = put_str(out, cap, at, w_cfg->mqtt_prefix);
-    put(out, cap, at, ",\"poll_s\":%u,\"poll_unit\":%u,\"relay_control\":\"%s\",\"input1\":\"%s\",\"input2\":\"%s\"}",
-        w_cfg->poll_s, w_cfg->poll_unit, w_cfg->relay_control == CFG_RELAY_ON ? "on" : "off",
+    put(out, cap, at, ",\"poll\":\"%s\",\"poll_s\":%u,\"poll_unit\":%u,\"relay_control\":\"%s\",\"input1\":\"%s\",\"input2\":\"%s\"}",
+        w_cfg->poll == CFG_POLL_ON ? "on" : "off", w_cfg->poll_s, w_cfg->poll_unit, w_cfg->relay_control == CFG_RELAY_ON ? "on" : "off",
         inputs_use_text(w_cfg->input1), inputs_use_text(w_cfg->input2));
 }
 
@@ -223,7 +225,7 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     int c = check(r, out, cap);
     if (c) return c;
     static const char *const names[] = {"writers", "line", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
-                                        "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll_s",
+                                        "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll", "poll_s",
                                         "poll_unit", "relay_control", "input1", "input2"};
     static cfg_t t;                                     /* static: cfg_t is large for the stack */
     t = *w_cfg;
