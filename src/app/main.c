@@ -44,6 +44,7 @@ static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique 
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
 static cmm_state_t cs;                /* the CMM's own state for Home Assistant (cmm.c), filled every pass */
 static inputs_t inp;                  /* the inputs (inputs.c): use from the settings, the pins every pass */
+enum { CMD_RELAY, CMD_USB };          /* mqtt's command topics (MQTT_CMDS): the relay's, the USB power's */
 
 /* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
  * (tests/host.sh checks). With relay_control off, PC0 stays an input, as in every build before
@@ -63,7 +64,7 @@ static void relay_mqtt(void) {        /* a command from the broker, if one came 
     uint8_t p[MQTT_CMD_MAX];
     size_t n;
     bool retained;
-    if (!mqtt_take_command(&mq, p, &n, &retained)) return;
+    if (!mqtt_take_command(&mq, CMD_RELAY, p, &n, &retained)) return;
     relay_command(&rl, p, n, retained);
     board_relay(rl.on);
 }
@@ -102,10 +103,11 @@ static void cmm_fill(const net_status_t *ns) {
  * subscriptions changed). */
 static void mqtt_apply(void) {
     if (strcmp(ha.prefix, cfg.mqtt_prefix)) ha_init(&ha, node, cfg.mqtt_prefix);
-    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], cmd[MQTT_TOPIC_MAX] = "";
+    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], relay_cmd[MQTT_TOPIC_MAX] = "";
     ha_topic(&ha, "status", will, sizeof will);
     snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
-    if (cfg.relay_control == CFG_RELAY_ON) ha_topic(&ha, "relay/set", cmd, sizeof cmd);   /* subscribed only while on */
+    if (cfg.relay_control == CFG_RELAY_ON) ha_topic(&ha, "relay/set", relay_cmd, sizeof relay_cmd);   /* subscribed only while on */
+    const char *const cmd[MQTT_CMDS] = {[CMD_RELAY] = relay_cmd, [CMD_USB] = ""};   /* the USB power's: none yet */
     mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, cmd, board_ms());
     poll_configure(&pl, cfg.mqtt_host[0] != 0 && cfg.poll == CFG_POLL_ON, cfg.poll_unit, cfg.poll_s);
 }

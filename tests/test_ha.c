@@ -125,6 +125,8 @@ static bool f_open(void *ctx, const char *host, uint16_t port) { (void)ctx; (voi
 static size_t f_send(void *ctx, const uint8_t *d, size_t n) { (void)ctx; assert(outn + n <= sizeof out); memcpy(out + outn, d, n); outn += n; return n; }
 static void f_close(void *ctx) { (void)ctx; }
 static const mqtt_io_t io = { f_open, f_send, f_close, NULL };
+static const char *const NO_CMDS[MQTT_CMDS] = {"", ""};                                   /* no command topics */
+static const char *const RELAY_CMDS[MQTT_CMDS] = {"cmm366a/cmm366a_509959/relay/set", ""};   /* the relay's */
 
 /* The PUBLISH packets in out (others skipped), then out emptied. */
 static bool keep_cmm;                 /* collect() keeps .../cmm messages only while set */
@@ -179,7 +181,7 @@ static void test_flow(void)
 {
     memset(&inp, 0, sizeof inp);
     mqtt_init(&m, &io);
-    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status", "homeassistant/status", "", now);
+    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status", "homeassistant/status", NO_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);
     p.on = true;
@@ -246,7 +248,7 @@ static void test_relay_flow(void)
     relay_control(&rl, true);
     mqtt_init(&m, &io);
     mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
-                   "homeassistant/status", "cmm366a/cmm366a_509959/relay/set", now);
+                   "homeassistant/status", RELAY_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);
     p.on = true;
@@ -295,7 +297,7 @@ static void test_inputs_flow(void)
     inputs_use(&inp, 0, INPUT_CLOSED);                        /* input 1 on, active while closed */
     mqtt_init(&m, &io);
     mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
-                   "homeassistant/status", "", now);
+                   "homeassistant/status", NO_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     ha_config_topic(&h, HA_INPUT1, t1, sizeof t1);
     ha_config_topic(&h, HA_INPUT2, t2, sizeof t2);
@@ -355,7 +357,7 @@ static void test_cmm_flow(void)
     cs.rssi = -61; cs.uptime_s = 10; cs.restart = "power-on"; cs.poll = CFG_POLL_ON; cs.poll_s = 5; cs.poll_unit = 1;
     mqtt_init(&m, &io);
     mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
-                   "homeassistant/status", "", now);
+                   "homeassistant/status", NO_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);
     p.on = true;
@@ -397,7 +399,7 @@ static void test_poll_off_flow(void)
     cs.poll = CFG_POLL_OFF; cs.restart = "power-on";
     mqtt_init(&m, &io);
     mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
-                   "homeassistant/status", "", now);
+                   "homeassistant/status", NO_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);                                  /* p.on false: polling off */
     keep_cmm = true;
@@ -482,7 +484,7 @@ static void test_poll_off_unknown(void)
     cs.poll = CFG_POLL_ON; cs.restart = "power-on";
     mqtt_init(&m, &io);
     mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
-                   "homeassistant/status", "", now);
+                   "homeassistant/status", NO_CMDS, now);
     ha_init(&h, "cmm366a_509959", "homeassistant");
     memset(&p, 0, sizeof p);
     p.on = true;

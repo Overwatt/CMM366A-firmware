@@ -106,8 +106,9 @@ int main(int argc, char **argv)
     ha_node_id(uid, node);
     ha_init(&h, node, "homeassistant");
     ha_topic(&h, "status", will, sizeof will);
-    char cmd[MQTT_TOPIC_MAX] = "";
-    if (relay) { relay_control(&rl, true); ha_topic(&h, "relay/set", cmd, sizeof cmd); }
+    char relay_cmd[MQTT_TOPIC_MAX] = "";
+    if (relay) { relay_control(&rl, true); ha_topic(&h, "relay/set", relay_cmd, sizeof relay_cmd); }
+    const char *const cmd[MQTT_CMDS] = {relay_cmd, ""}, *const none[MQTT_CMDS] = {"", ""};
     static const mqtt_io_t io = {io_open, io_send, io_close, NULL};
     mqtt_init(&m, &io);
     poll_init(&p, fake_send, NULL);
@@ -137,7 +138,7 @@ int main(int argc, char **argv)
         uint8_t c[MQTT_CMD_MAX];
         size_t cn;
         bool cr;
-        if (mqtt_take_command(&m, c, &cn, &cr)) {
+        if (mqtt_take_command(&m, 0, c, &cn, &cr)) {
             int r = relay_command(&rl, c, cn, cr);
             printf("%6.1f s: relay command %.*s%s: %s; relay %s\n", (now - t0) / 1000.0, (int)cn, (const char *)c,
                    cr ? " (retained)" : "", relay_result_text(r), rl.on ? "on" : "off");
@@ -155,7 +156,7 @@ int main(int argc, char **argv)
         }
         if (!leaving && now - t0 >= secs * 1000) {
             leaving = true;
-            mqtt_configure(&m, "", 1883, "", "", node, will, "homeassistant/status", "", now);   /* mqtt off */
+            mqtt_configure(&m, "", 1883, "", "", node, will, "homeassistant/status", none, now);   /* mqtt off */
             poll_configure(&p, false, 1, 2);
         }
         if (leaving && m.state == MQTT_OFF) break;
