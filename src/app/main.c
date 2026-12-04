@@ -237,7 +237,7 @@ static void mqtt_line(void) {
         gateway_link(board_ms(), &known, &online);
         console_printf("mqtt: %s; published %lu, connects %lu; polling off; controller %s\r\n", what,
                        (unsigned long)s.published, (unsigned long)s.connects,
-                       !known ? "not heard in the last 5 minutes" : online ? "online (from the gateway)" : "offline (3 timeouts in a row)");
+                       !known ? "not heard lately" : online ? "online (from the gateway)" : "offline (3 timeouts in a row)");
         return;
     }
     const char *ctl = pl.have && pl.online ? "online" : pl.fails >= POLL_OFFLINE_AFTER ? "offline (no answer)" : "not yet polled";

@@ -1,5 +1,6 @@
 /* ha.c — see ha.h. Pure C; tests/test_ha.c. The configs use Home Assistant's abbreviated keys;
- * every text in them comes from the hsc941 table or the node id, none needs JSON escaping. */
+ * every text in them comes from the hsc941 and cmm tables, FW_VERSION or the node id, none needs
+ * JSON escaping. */
 #include "ha.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -184,9 +185,15 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs
     bool known, online;                    /* the controller link: the polls', or the gateway's traffic's */
     if (p->on) { known = p->online || p->fails >= POLL_OFFLINE_AFTER; online = p->online; }   /* ruling 2 */
     else { known = cs->gw_known; online = cs->gw_online; }
-    if (!p->on && !known && h->link_sent && !h->link_none) {   /* nobody asked for 5 minutes: unknown */
-        if (ha_topic(h, "controller", topic, sizeof topic) && mqtt_publish(m, topic, "None", 4, true))
+    /* polling off: while the gateway hasn't heard the controller lately the link is None (unknown),
+       sent after each connect, each online from Home Assistant and each poll change while not known
+       (so a retained online from before a restart doesn't outlive it), and when it stops being known */
+    if (!p->on && !known && (h->link_due || (h->link_sent && !h->link_none))) {
+        if (ha_topic(h, "controller", topic, sizeof topic) && mqtt_publish(m, topic, "None", 4, true)) {
             h->link_none = true;
+            h->link_sent = true;
+            h->link_due = false;
+        }
         return;
     }
     if (known && (h->link_due || !h->link_sent || h->link_none || online != h->link_online)) {

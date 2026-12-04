@@ -404,9 +404,10 @@ static void test_poll_off_flow(void)
     outn = 0;
     connect();
     tick(400); collect();
-    /* online, every config (the controller's 110 empty), the state cleared, the CMM's state; no link
-       yet: the gateway hasn't heard the controller */
-    assert(Q.n == 1 + HA_ENTITIES + 2);
+    /* online, every config (the controller's 110 empty), the state cleared, the link None (the
+       gateway hasn't heard the controller: a retained online from before doesn't outlive a
+       restart), the CMM's state */
+    assert(Q.n == 1 + HA_ENTITIES + 3);
     for (int i = 0; i < HA_ENTITIES; i++) {
         char t[MQTT_TOPIC_MAX];
         ha_config_topic(&h, i, t, sizeof t);
@@ -416,7 +417,8 @@ static void test_poll_off_flow(void)
     }
     assert(!strcmp(Q.topic[1 + HA_ENTITIES], "cmm366a/cmm366a_509959/state"));
     assert(Q.payload[1 + HA_ENTITIES][0] == 0 && Q.retain[1 + HA_ENTITIES]);
-    assert(!strcmp(Q.topic[2 + HA_ENTITIES], "cmm366a/cmm366a_509959/cmm") && strstr(Q.payload[2 + HA_ENTITIES], "\"poll\":\"off\""));
+    assert(!strcmp(Q.topic[2 + HA_ENTITIES], "cmm366a/cmm366a_509959/controller") && !strcmp(Q.payload[2 + HA_ENTITIES], "None") && Q.retain[2 + HA_ENTITIES]);
+    assert(!strcmp(Q.topic[3 + HA_ENTITIES], "cmm366a/cmm366a_509959/cmm") && strstr(Q.payload[3 + HA_ENTITIES], "\"poll\":\"off\""));
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
     assert(sent == 1 + CMM_COUNT && total == 1 + CMM_COUNT);  /* 24: the link and the CMM366A's */
@@ -432,6 +434,20 @@ static void test_poll_off_flow(void)
     cs.gw_known = false;
     tick(1000); collect();
     assert(Q.n == 1 && !strcmp(Q.topic[0], "cmm366a/cmm366a_509959/controller") && !strcmp(Q.payload[0], "None") && Q.retain[0]);
+    /* a reconnect while not known: None again after the discovery */
+    mqtt_closed(&m, MQTT_WHY_CLOSED, now);
+    tick(MQTT_BACKOFF_MS + 1);
+    mqtt_opened(&m, now); tick(1);
+    mqtt_rx(&m, (const uint8_t *)"\x20\x02\x00\x00", 4, now);
+    tick(400); collect();
+    assert(Q.n == 1 + HA_ENTITIES + 3 && !strcmp(Q.topic[2 + HA_ENTITIES], "cmm366a/cmm366a_509959/controller") &&
+           !strcmp(Q.payload[2 + HA_ENTITIES], "None") && Q.retain[2 + HA_ENTITIES]);
+    /* Home Assistant's online (birth) while the link is None: None again, retained */
+    static const uint8_t birth[] = "\x30\x1C\x00\x14" "homeassistant/status" "online";
+    mqtt_rx(&m, birth, sizeof birth - 1, now);
+    tick(400); collect();
+    assert(Q.n == HA_ENTITIES + 3 && !strcmp(Q.topic[1 + HA_ENTITIES], "cmm366a/cmm366a_509959/controller") &&
+           !strcmp(Q.payload[1 + HA_ENTITIES], "None") && Q.retain[1 + HA_ENTITIES]);
     /* a reply: online again; no controller state, whatever poll holds */
     cs.gw_known = true; cs.gw_online = true; p.have = true; p.online = true; p.snap.regs[0] = 231;
     tick(1000); collect();
@@ -456,9 +472,35 @@ static void test_poll_off_flow(void)
     keep_cmm = false;
 }
 
+/* Polling on and never answered (the link never sent), then switched off while the gateway
+   hasn't heard the controller: None right after the clear. */
+static void test_poll_off_unknown(void)
+{
+    memset(&rl, 0, sizeof rl);
+    memset(&inp, 0, sizeof inp);
+    memset(&cs, 0, sizeof cs);
+    cs.poll = CFG_POLL_ON; cs.restart = "power-on";
+    mqtt_init(&m, &io);
+    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
+                   "homeassistant/status", "", now);
+    ha_init(&h, "cmm366a_509959", "homeassistant");
+    memset(&p, 0, sizeof p);
+    p.on = true;
+    keep_cmm = false;
+    outn = 0;
+    connect();
+    tick(400); collect();
+    for (int i = 0; i < Q.n; i++) assert(strcmp(Q.topic[i], "cmm366a/cmm366a_509959/controller"));   /* no link yet */
+    p.on = false;
+    tick(400); collect();
+    assert(Q.n == HA_ENTITIES + 2 && !strcmp(Q.topic[HA_ENTITIES], "cmm366a/cmm366a_509959/state") && Q.payload[HA_ENTITIES][0] == 0);
+    assert(!strcmp(Q.topic[HA_ENTITIES + 1], "cmm366a/cmm366a_509959/controller") && !strcmp(Q.payload[HA_ENTITIES + 1], "None") &&
+           Q.retain[HA_ENTITIES + 1]);
+}
+
 int main(void)
 {
-    test_node(); test_topics(); test_configs(); test_flow(); test_relay_flow(); test_inputs_flow(); test_cmm_flow(); test_poll_off_flow();
+    test_node(); test_topics(); test_configs(); test_flow(); test_relay_flow(); test_inputs_flow(); test_cmm_flow(); test_poll_off_flow(); test_poll_off_unknown();
     puts("OK");
     return 0;
 }

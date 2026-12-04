@@ -154,7 +154,7 @@ unique ID; it stays the same across restarts and settings resets):
 | Topic | Retained | Payload |
 |---|---|---|
 | `…/status` | yes | `online` once connected; the last will, `offline`, when the CMM goes |
-| `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row; with `poll off`, from the gateway's traffic (see [Polling off](#polling-off)) |
+| `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row; with `poll off`, from the gateway's traffic, and also `None` (unknown) while it hasn't heard the controller (see [Polling off](#polling-off)) |
 | `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
 | `…/cmm` | yes | one JSON object with the CMM's health, the gateway's counters and its settings; sent at once when a setting or the client count changes, and at least once a minute |
 | `…/relay` | yes | `ON` or `OFF`, while `relay_control` is on: the relay's state |
@@ -163,8 +163,10 @@ unique ID; it stays the same across restarts and settings resets):
 
 Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor`), and the
 relay's switch to `<prefix>/switch/<node>/relay/config` while `relay_control` is on, and each
-input in use to `<prefix>/binary_sensor/<node>/input1/config` (or `input2`), retained, after
-every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 38 KB, a
+input in use to `<prefix>/binary_sensor/<node>/input1/config` (or `input2`), and the CMM366A's
+entities to `<prefix>/sensor/<node>/cmm_<key>/config` (and
+`<prefix>/binary_sensor/<node>/cmm_unsaved/config`), retained, after
+every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 50 KB, a
 few seconds' work. Home Assistant then shows two devices. "Generator" has 111 entities with
 polling on (one more with the relay's switch, and one for each input in use).
 The 24 core ones are enabled: the voltages, currents, frequency, power and load, the engine's
@@ -214,9 +216,12 @@ Discovery then removes the controller's 110 entities (empty configs) and clears 
 "Controller link" stays, and follows the gateway's traffic: connected while the controller
 answers the gateway's clients, disconnected after 3 timeouts in a row, and unknown after 5
 minutes without a reply or a timeout (nobody asked). The next reply makes it connected again.
-Switching `poll` needs no reconnect. `status` says `polling off; controller online (from the
-gateway)`, or `not heard in the last 5 minutes`. The `status` discovery count is 24 (plus
-the relay's switch and the inputs in use) instead of 134.
+After a restart or reconnect the link is unknown until the gateway hears the controller, so a
+retained `online` from before doesn't outlive the restart. Switching `poll` needs no reconnect;
+turning it back on re-creates the controller's entities, and Home Assistant customisations of
+them (renamed entity ids, areas) may not survive the round trip. `status` says `polling off;
+controller online (from the gateway)`, or `not heard lately`. The `status` discovery count is
+24 (plus the relay's switch and the inputs in use) instead of 134.
 
 ## The relay
 

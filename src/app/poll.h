@@ -1,4 +1,4 @@
-/* poll.h — reads the HSC941 every period while MQTT is on: FC01 coils 0 to 87, then FC03
+/* poll.h — reads the HSC941 every period while MQTT and poll are on: FC01 coils 0 to 87, then FC03
  * registers 0x0007 to 0x0041, to one unit. These two reads are the firmware's only Modbus
  * requests of its own, and they are built from constants (only the unit is a setting). Keeps
  * the last good snapshot and whether the controller answers. Pure C: requests go out through
@@ -39,7 +39,7 @@ typedef struct {
 } poll_t;
 
 void poll_init(poll_t *p, poll_send_t send, void *ctx);
-/* on: a broker is set. A change of on or unit starts afresh (no snapshot, not online). */
+/* on: a broker is set and poll is on. A change of on or unit starts afresh (no snapshot, not online). */
 void poll_configure(poll_t *p, bool on, uint8_t unit, uint16_t poll_s);
 void poll_tick(poll_t *p, uint32_t now);
 /* A local request ended (gateway's io.local): status 0 and the reply's PDU, or -1. Replies

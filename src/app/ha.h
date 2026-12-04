@@ -54,7 +54,7 @@ typedef struct {
     bool     state_due;
     bool     poll_on;                    /* p->on as ha_tick last saw it */
     bool     link_none;                  /* the last link sent was None (unknown: polling off
-                                            and nobody asked the controller lately) */
+                                            and the gateway hasn't heard the controller lately) */
     bool     clear_due;                  /* clear ~/state (polling off, after the configs) */
     bool     cmm_due;                    /* send the CMM's state (after a connect) */
     cmm_state_t cmm_last;                /* the last CMM state sent */

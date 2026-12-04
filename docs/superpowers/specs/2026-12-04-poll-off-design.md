@@ -134,9 +134,11 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
   - Discovery sends the controller's 110 configs empty (removing them) and then one empty
     retained `~/state` (clearing the last values).
   - The controller link (`~/controller`, the same entity) follows `gw_known`/`gw_online`
-    instead of the polls. Nothing is sent before it is first known. When it stops being known
-    (5 quiet minutes) after `online` or `offline` went out, it sends `None` (retained), which
-    Home Assistant shows as unknown; the next reply sends `online` again.
+    instead of the polls. While it is not known the link is `None` (retained), which Home
+    Assistant shows as unknown: sent after each connect, each `online` from Home Assistant and
+    each change of `poll` while not known (so a retained `online` from before a restart doesn't
+    outlive it), and when it stops being known (5 quiet minutes); the next reply sends `online`
+    again. Changed after the final review (ruling).
   - No controller state.
 - **A change of `poll`** (`p->on` differs from what `ha_tick` last saw) needs no reconnect: it
   starts everything afresh, as a connect does.
@@ -164,7 +166,7 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
 - `show`: `poll on` after `mqtt_prefix`. `set poll on|off`: takes effect at once; `save`
   keeps it. `help`'s `set` line names it through the existing list.
 - `status`'s mqtt line while polling is off: `...; polling off; controller online (from the
-  gateway)` (or `offline (3 timeouts in a row)`, `not heard in the last 5 minutes`), in place
+  gateway)` (or `offline (3 timeouts in a row)`, `not heard lately`), in place
   of the poll counts.
 
 ## Testing
@@ -179,8 +181,8 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
   buffer gives 0.
 - ha: a CMM config (topic, unique id, device, `exp_aft`, availability, `ent_cat`); the CMM
   state after a connect, on a slow change, after 60 s and not sooner; with polling off the
-  controller's configs empty, the `~/state` clear, the link from `gw_*` (and `None` once when
-  it stops being known), no controller state;
+  controller's configs empty, the `~/state` clear, the link from `gw_*` (`None` while not known:
+  after a connect, and when it stops being known), no controller state;
   a change of `poll` re-runs discovery without a reconnect; `ha_progress` both ways; every
   config under `HA_CONFIG_MAX`.
 - `tests/e2e_mqtt.c` passes with the new `ha_tick` and counts (polling on).
@@ -194,7 +196,7 @@ only with a broker set):
 1. Flash: the version 5 settings read with `poll on`; polling as before.
 2. `set poll off` (in RAM): `status` shows polling off and the link from the gateway; the
    line's sent bytes grow only with the screen's requests. If the user stops the screen for
-   5 minutes: `not heard in the last 5 minutes`, and back to `online` once it asks again.
+   5 minutes: `not heard lately`, and back to `online` once it asks again.
 3. With a broker: Home Assistant drops the controller's entities, keeps the link, and shows
    the CMM366A device with 23 entities.
 4. `set poll on`: the controller's entities come back without a reconnect.
