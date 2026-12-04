@@ -49,11 +49,13 @@ port stays unused as a host.
 
 ## `main`
 
-- The setting is the port's state; there is no separate live state. `apply()` (at start and
-  after every settings change) calls `board_usb_power(cfg.usb_power == CFG_USB_ON)`, so a
-  saved `on` turns the port on at start, before WiFi.
-- A USB command from MQTT (below): `cfg.usb_power` set, `dirty` set (as `set` does), the pin
-  driven. It is not saved; `save` keeps it.
+- The setting is the port's state; there is no separate live state. At start (straight after
+  the settings are read) and after every settings change, `main` calls
+  `board_usb_power(cfg.usb_power == CFG_USB_ON)`, so a saved `on` turns the port on at start,
+  before WiFi. (Changed after planning: this tree doesn't run `apply()` at start.)
+- A USB command from MQTT (below) that changes the setting: `cfg.usb_power` set, `dirty` set
+  (as `set` does), the pin driven. It is not saved; `save` keeps it. A command that repeats
+  the current value changes nothing.
 - `status`: a line `usb: power on` or `usb: power off`, after the `relay:` line.
 
 ## MQTT (`src/app/mqtt.c`, `mqtt.h`)
@@ -62,8 +64,9 @@ port stays unused as a host.
   `relay_control` is off, as now), index 1 the USB power's (`~/usb/set`, always set while MQTT
   is on). `mqtt_configure` takes `const char *const cmd[MQTT_CMDS]`; a change of either one
   reconnects, as a change of the command topic does now.
-- SUBSCRIBE: Home Assistant's status topic (packet id 1), then each command topic that is set
-  (packet ids 2 and 3), QoS 0.
+- SUBSCRIBE: Home Assistant's status topic (packet id 1), then each command topic that is set,
+  QoS 0: the relay's with packet id 2, the USB power's with packet id 3 (fixed, whichever are
+  set).
 - Each command topic keeps its own last command (payload, length, RETAIN), so a relay command
   and a USB command arriving together don't replace each other.
   `bool mqtt_take_command(mqtt_t *m, int i, uint8_t out[MQTT_CMD_MAX], size_t *n,
@@ -100,7 +103,9 @@ port stays unused as a host.
 - `/api/status` gains `"usb":{"on":true|false}`.
 - The page: a "USB power" select in the settings form beside the relay's, and in the status
   sheet a "USB power" row with Switch on / Switch off, which POST `usb_power` to
-  `/api/settings` (in effect at once, unsaved; the page's usual unsaved notice shows).
+  `/api/settings`. Every POST there saves (the page has no unsaved state), so a switch from the
+  page is saved at once, as every page setting is; the console's `set` and Home Assistant's
+  switch stay unsaved. (Changed after planning.)
 
 ## Testing
 
@@ -126,7 +131,8 @@ unsaved changes before any flash or restart):
    on; `status` says `usb: power on`. `set usb_power off`: both go off.
 3. With the broker: the CMM366A device shows "USB power"; switching it in Home Assistant
    turns the port on and off; the CMM366A's "Unsaved settings" turns on.
-4. The page: Switch on / Switch off work; the settings select follows.
+4. The page (each press is a save: a go each): Switch on / Switch off work; the settings
+   select follows.
 5. With the user's go, `save` with `usb_power on`, then `reset`: the port comes back on at
    start. Then the user's choice of what to leave saved.
 
