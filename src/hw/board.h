@@ -2,7 +2,8 @@
  * restart into the ROM bootloader (USB DFU). Pin facts are in NOTES.md ("Pin map").
  *
  * PC0 (the relay, active high, held low by a pull-down) is an input from reset until main
- * enables it, only while relay_control is on. PC8 (USB host 5 V, low = on) is driven high, off.
+ * enables it, only while relay_control is on. PC8 (the USB host port's 5 V, low = on) is driven
+ * high (off) by board_init; main then sets it from usb_power.
  * PA6 and PA7 (the inputs, held high by pull-ups on the board, low while their contact is
  * closed to B-) are inputs, never driven. */
 #ifndef BOARD_H
@@ -26,6 +27,9 @@ void board_rs485_transmit(bool on);       /* PB12: low = transmit (used by uart.
 /* PC0, the relay. Only main.c calls these (tests/host.sh checks). */
 void board_relay_enable(bool on);         /* true: PC0 an output, low (off); false: low, then an input */
 void board_relay(bool on);                /* drives PC0 while enabled; does nothing otherwise */
+/* PC8, the USB host port's (type A) 5 V: low while on, high while off. Only main.c calls it
+ * (tests/host.sh checks). */
+void board_usb_power(bool on);
 /* The inputs: n 0 (INPUT1, terminal 3, PA6) or 1 (INPUT2, terminal 4, PA7). True while the
  * contact is closed (the pin low); false for any other n. Read only. */
 bool board_input(int n);

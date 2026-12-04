@@ -95,6 +95,7 @@ void board_relay_enable(bool on) {
 void board_relay(bool on) {
     if (relay_enabled) pin_write(2, 0, on);
 }
+void board_usb_power(bool on) { pin_write(2, 8, !on); }   /* PC8: an output since gpio_init */
 bool board_input(int n) {
     if (n < 0 || n > 1) return false;
     return !(GPIOA->IDR & (1u << (6 + n)));   /* low = closed */

@@ -36,18 +36,25 @@ t ha     -Isrc/lib -Isrc/app tests/test_ha.c src/app/ha.c src/app/hsc941.c src/a
 # Only main.c drives the relay; outside main.c and board.[ch] nothing in src may mention board_relay
 # or board_relay_enable at all (comments included). board.c makes PC0 an output in one place.
 # The inputs (PA6, PA7) are read only: board.c never makes either an output.
+# Only main.c drives the USB host port's 5 V after board_init: outside main.c and board.[ch]
+# nothing in src may mention board_usb_power. board.c makes PC8 an output in one place, high (off).
 own=$(grep -rn 'modbus_local(' src/app src/hw | grep -v '^src/app/gateway\.c:')
 k=$(grep -c 'modbus_local(' src/app/gateway.c)
 via=$(grep -rn 'gateway_local(' src/app src/hw | grep -v -e '^src/app/gateway\.[ch]:' -e '^src/app/main\.c:')
 m=$(grep -c 'gateway_local(' src/app/main.c)
 lw=$(grep -rn 'line_write(' src/app src/hw | grep -v -e '^src/app/gateway\.c:' -e '^src/hw/uart\.[ch]:')
 rel=$(grep -rnwE 'board_relay(_enable)?' src | grep -v -e '^src/app/main\.c:' -e '^src/hw/board\.[ch]:')
+usb=$(grep -rnw 'board_usb_power' src | grep -v -e '^src/app/main\.c:' -e '^src/hw/board\.[ch]:')
+p8=$(grep -c 'pin_out(2, 8' src/hw/board.c)
+p8off=$(grep -c 'pin_out(2, 8, 1)' src/hw/board.c)
 po=$(grep -c 'pin_out(2, 0' src/hw/board.c)
 pin=$(grep -cE 'pin_out\(0, [67][,)]' src/hw/board.c)
-if [ -n "$own$via$lw$rel" ] || [ "$k" -ne 1 ] || [ "$m" -ne 1 ] || [ "$po" -ne 1 ] || [ "$pin" -ne 0 ]; then
+if [ -n "$own$via$lw$rel$usb" ] || [ "$k" -ne 1 ] || [ "$m" -ne 1 ] || [ "$po" -ne 1 ] || [ "$pin" -ne 0 ] ||
+   [ "$p8" -ne 1 ] || [ "$p8off" -ne 1 ]; then
   echo "safety: FAILED (modbus_local outside gateway.c, gateway_local outside main.c, line_write outside gateway.c,"
   echo "  board_relay or board_relay_enable named outside main.c and board.[ch], or PC0 made an output"
-  echo "  other than in one place in board.c, or PA6/PA7 (the inputs) made an output)"
-  echo "$own$via$lw$rel"; fail=1
+  echo "  other than in one place in board.c, or PA6/PA7 (the inputs) made an output, or board_usb_power"
+  echo "  named outside main.c and board.[ch], or PC8 made an output other than once, high, in board.c)"
+  echo "$own$via$lw$rel$usb"; fail=1
 else echo "safety: ok"; fi
 exit $fail

@@ -24,6 +24,7 @@
 #include "relay.h"
 #include "inputs.h"
 #include "cmm.h"
+#include "onoff.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -68,6 +69,22 @@ static void relay_mqtt(void) {        /* a command from the broker, if one came 
     relay_command(&rl, p, n, retained);
     board_relay(rl.on);
 }
+/* The USB host port's 5 V (PC8). The setting is its state: there is no other. These two are the
+ * only code that drives the pin after board_init (tests/host.sh checks). */
+static void usb_follow(void) {        /* the setting into effect (at start and on each change) */
+    board_usb_power(cfg.usb_power == CFG_USB_ON);
+}
+static void usb_mqtt(void) {          /* a command from the broker, if one came: the setting, unsaved */
+    uint8_t p[MQTT_CMD_MAX];
+    size_t n;
+    bool retained, on;
+    if (!mqtt_take_command(&mq, CMD_USB, p, &n, &retained) || !onoff_parse(p, n, retained, &on)) return;
+    uint8_t want = on ? CFG_USB_ON : CFG_USB_OFF;
+    if (cfg.usb_power == want) return;
+    cfg.usb_power = want;
+    dirty = true;                     /* as set does: save keeps it */
+    usb_follow();
+}
 /* The inputs (PA6, PA7): their use from the settings, and the pins, debounced in inputs.c. */
 static void inputs_follow(void) {
     inputs_use(&inp, 0, cfg.input1);
@@ -94,6 +111,7 @@ static void cmm_fill(const net_status_t *ns) {
     cs.timeouts = g.timeouts;
     cmm_settings(&cs, &cfg);
     cs.unsaved = dirty;
+    cs.usb_power = cfg.usb_power == CFG_USB_ON;
     gateway_link(board_ms(), &cs.gw_known, &cs.gw_online);
 }
 
@@ -103,20 +121,22 @@ static void cmm_fill(const net_status_t *ns) {
  * subscriptions changed). */
 static void mqtt_apply(void) {
     if (strcmp(ha.prefix, cfg.mqtt_prefix)) ha_init(&ha, node, cfg.mqtt_prefix);
-    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], relay_cmd[MQTT_TOPIC_MAX] = "";
+    char will[MQTT_TOPIC_MAX], sub[MQTT_TOPIC_MAX], relay_cmd[MQTT_TOPIC_MAX] = "", usb_cmd[MQTT_TOPIC_MAX];
     ha_topic(&ha, "status", will, sizeof will);
     snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
     if (cfg.relay_control == CFG_RELAY_ON) ha_topic(&ha, "relay/set", relay_cmd, sizeof relay_cmd);   /* subscribed only while on */
-    const char *const cmd[MQTT_CMDS] = {[CMD_RELAY] = relay_cmd, [CMD_USB] = ""};   /* the USB power's: none yet */
+    ha_topic(&ha, "usb/set", usb_cmd, sizeof usb_cmd);   /* always */
+    const char *const cmd[MQTT_CMDS] = {[CMD_RELAY] = relay_cmd, [CMD_USB] = usb_cmd};
     mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, cmd, board_ms());
     poll_configure(&pl, cfg.mqtt_host[0] != 0 && cfg.poll == CFG_POLL_ON, cfg.poll_unit, cfg.poll_s);
 }
 
-/* The settings in effect, applied live: the relay (relay_control), the inputs, the gateway (write
- * list, the controller's line), the module (WiFi, ports, speed; net restarts the module only if
- * one of those changed), MQTT and polling. */
+/* The settings in effect, applied live: the relay (relay_control), the USB port's power, the
+ * inputs, the gateway (write list, the controller's line), the module (WiFi, ports, speed; net
+ * restarts the module only if one of those changed), MQTT and polling. */
 static void apply(void) {
     relay_follow();
+    usb_follow();
     inputs_follow();
     gateway_settings(&cfg);
     net_configure(&net, cfg.wifi_ssid, cfg.wifi_pass, cfg.mbtcp_port, cfg.http_port, cfg.module_baud);
@@ -273,6 +293,7 @@ static void cmd_status(int argc, char **argv) {
                    (unsigned long)line_errors());
     console_printf("line: %s, sent %lu bytes, heard %lu\r\n", port, (unsigned long)sent, (unsigned long)heard);
     console_printf("relay: %s\r\n", !rl.control ? "not in use (control off)" : rl.on ? "on (control on)" : "off (control on)");
+    console_printf("usb: power %s\r\n", cfg.usb_power == CFG_USB_ON ? "on" : "off");
     char il[INPUTS][32];
     for (int i = 0; i < INPUTS; i++)
         snprintf(il[i], sizeof il[i], "%d %s, %s", i + 1, inp.in[i].closed ? "closed" : "open",
@@ -540,7 +561,7 @@ static const console_cmd_t commands[] = {
 #ifdef TEST_HANG
     {"hang",   "              TEST BUILD: stop feeding the watchdog", cmd_hang},
 #endif
-    {"status", "              uptime, clock, memory, serial errors, the relay, the inputs, MQTT, settings", cmd_status},
+    {"status", "              uptime, clock, memory, serial errors, the relay, the USB power, the inputs, MQTT, settings", cmd_status},
     {"show",   "              the settings (never the passwords)", cmd_show},
     {"set",    "<name> <value> change a setting (see show for names)", cmd_set},
     {"relay",  "on|off        switch the relay (needs relay_control on)", cmd_relay},
@@ -565,6 +586,7 @@ int main(void) {
     eeprom_init();
     origin = settings_load(&cfg);
     relay_follow();                        /* off at every start; PC0 enabled (released) if relay_control is on */
+    usb_follow();                          /* the USB port's power as saved, before WiFi */
     inputs_follow();
     inputs_read();                         /* the first sample, taken as it is */
     mod_uart_init(cfg.module_baud);
@@ -611,6 +633,7 @@ int main(void) {
         poll_tick(&pl, board_ms());
         inputs_read();                     /* ha then sends a debounced change */
         relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
+        usb_mqtt();                        /* ... and the USB power's */
         net_status_t ns;
         net_status(&net, &ns);
         cmm_fill(&ns);
