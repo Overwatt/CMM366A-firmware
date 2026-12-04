@@ -21,8 +21,8 @@ typedef struct {
 void relay_control(relay_t *r, bool control);
 /* The page and the console: REFUSED while control is off, else DONE. */
 int  relay_set(relay_t *r, bool on);
-/* An MQTT command: retained, or anything but exactly "ON" or "OFF": IGNORED (nothing counted);
- * control off: REFUSED; else as relay_set. */
+/* An MQTT command: retained, or anything but exactly "ON" or "OFF" (onoff_parse): IGNORED
+ * (nothing counted); control off: REFUSED; else as relay_set. */
 int  relay_command(relay_t *r, const uint8_t *payload, size_t n, bool retained);
 const char *relay_result_text(int result);   /* "done", "ignored", "refused" */
 
