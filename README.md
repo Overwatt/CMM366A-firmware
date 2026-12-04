@@ -21,9 +21,9 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
   function codes 1, 2, 3, 4 and 43/14) only if its IP is in the write list. With the list empty,
   nobody may write. Others get exception 01, and the request never reaches the controller.
 - **The firmware's own Modbus requests are two reads,** FC01 coils 0 to 87 and FC03 registers
-  0x0007 to 0x0041, to `poll_unit`, and only while a broker is set. Nothing from MQTT can make it
-  send anything else: it subscribes only to Home Assistant's status topic and, while
-  `relay_control` is on, the relay's command topic, which reaches only the relay.
+  0x0007 to 0x0041, to `poll_unit`, and only while a broker is set and `poll` is on. Nothing
+  from MQTT can make it send anything else: it subscribes only to Home Assistant's status topic
+  and, while `relay_control` is on, the relay's command topic, which reaches only the relay.
 - **The relay (PC0) is driven only while `relay_control` is on,** and it is off after every
   start. With `relay_control off` (the default) the firmware never drives it. The USB host
   port's 5 V (PC8) stays off.
@@ -99,7 +99,8 @@ Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent an
 inputs, MQTT, the last restart's cause), `show` (the settings, never the passwords),
 `set <name> <value>` (`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`,
 `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`,
-`mqtt_user`, `mqtt_prefix`, `poll_s`, `poll_unit`, `relay_control`, `input1`, `input2`),
+`mqtt_user`, `mqtt_prefix`, `poll`, `poll_s`, `poll_unit`, `relay_control`, `input1`,
+`input2`),
 `mqtt`, `mqtt off`, `relay on`, `relay off` (see [The relay](#the-relay)), `save`, `factory`
 (erase the settings), `reset`, `dfu`, `help`.
 
@@ -130,10 +131,10 @@ set over USB only, so a mistake on the page can't take the board off the network
 plain HTTP: change the password from a network you trust.
 
 The MQTT station shows the session's state, the broker, messages published, Home Assistant's
-discovery progress, the controller link and the last good poll; its settings set the broker,
-the prefix and the polling. The broker password box is write-only: left empty, the password is
-kept. The status anyone can read includes the broker's name and the username, never the
-password.
+discovery progress, the controller link and the last good poll; its settings set the broker, the
+prefix and the polling; "Read the controller" turns polling on or off. The broker password box
+is write-only: left empty, the password is kept. The status anyone can read includes the
+broker's name and the username, never the password.
 
 ## MQTT and Home Assistant
 
@@ -141,19 +142,20 @@ password.
 the password (not shown; Enter for none for either), and connects at once; `save` keeps it.
 `mqtt off` clears the host, port, username and password; the prefix and the polling settings
 stay. On the page, an empty broker host turns MQTT and polling off. `set` takes `mqtt_host`,
-`mqtt_port`, `mqtt_user`, `mqtt_prefix` (default `homeassistant`), `poll_s` (1 to 3600, default
-5) and `poll_unit` (the controller's Modbus address, 1 to 247, default 1), but never the
-password.
+`mqtt_port`, `mqtt_user`, `mqtt_prefix` (default `homeassistant`), `poll` (`on`, the default,
+or `off`), `poll_s` (1 to 3600, default 5) and `poll_unit` (the controller's Modbus address, 1
+to 247, default 1), but never the password.
 
-While a broker is set, the CMM reads the controller every `poll_s` seconds and publishes, under
-`cmm366a/<node>` (`<node>` is `cmm366a_` and 6 hex digits from the chip's unique ID; it stays
-the same across restarts and settings resets):
+While a broker is set and `poll` is on, the CMM reads the controller every `poll_s` seconds and
+publishes, under `cmm366a/<node>` (`<node>` is `cmm366a_` and 6 hex digits from the chip's
+unique ID; it stays the same across restarts and settings resets):
 
 | Topic | Retained | Payload |
 |---|---|---|
 | `…/status` | yes | `online` once connected; the last will, `offline`, when the CMM goes |
-| `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row |
+| `…/controller` | yes | `online`, or `offline` after 3 failed polls in a row; with `poll off`, from the gateway's traffic (see [Polling off](#polling-off)) |
 | `…/state` | yes | one JSON object with every value; sent when a value changes, and at least once a minute |
+| `…/cmm` | yes | one JSON object with the CMM's health, the gateway's counters and its settings; sent at once when a setting or the client count changes, and at least once a minute |
 | `…/relay` | yes | `ON` or `OFF`, while `relay_control` is on: the relay's state |
 | `…/relay/set` | (subscribed) | `ON` or `OFF`, while `relay_control` is on: switches the relay |
 | `…/input1`, `…/input2` | yes | `ON` or `OFF`, while that input is on: active or not |
@@ -162,8 +164,8 @@ Discovery configs go to `<prefix>/sensor/<node>/<key>/config` (or `binary_sensor
 relay's switch to `<prefix>/switch/<node>/relay/config` while `relay_control` is on, and each
 input in use to `<prefix>/binary_sensor/<node>/input1/config` (or `input2`), retained, after
 every connect and whenever Home Assistant announces itself on `<prefix>/status`: about 38 KB, a
-few seconds' work. Home Assistant then shows one device, "Generator", with 111 entities (one
-more with the relay's switch, and one for each input in use).
+few seconds' work. Home Assistant then shows two devices. "Generator" has 111 entities with
+polling on (one more with the relay's switch, and one for each input in use).
 The 24 core ones are enabled: the voltages, currents, frequency, power and load, the engine's
 temperature, oil pressure, speed, battery and charge voltages, hours, starts and energy, the
 common alarm, warning and shutdown, on load, and the three mode indicators (auto, manual, stop).
@@ -174,7 +176,15 @@ Assistant; the resistances, clock, versions, phase angles and delays are diagnos
 disconnected after 3 failures in a row. Every other entity then shows unavailable, rather than
 a frozen value, and comes back with the next good poll.
 
-`status` has one line for it, for example `mqtt: connected, discovery 111/111; published 1774,
+**CMM366A** is the second device, with 23 diagnostic entities about the CMM itself: the WiFi
+signal, uptime and last restart cause; the Modbus TCP clients, and the gateway's requests,
+replies, exceptions and timeouts; the line's settings, the ports, polling, the poll period and
+address, relay control, the inputs' use, how many addresses may write, and unsaved settings.
+They come from `cmm366a/<node>/cmm`, with polling on or off. They never carry the WiFi name, a
+password, the broker or an address. They turn unavailable 3 minutes after the last `…/cmm`,
+which goes out at least once a minute.
+
+`status` has one line for it, for example `mqtt: connected, discovery 134/134; published 1774,
 connects 14; controller online, last good poll 2 s ago, failed polls 0`. When it isn't
 connected it says why and when it tries again: `could not connect`, `connection closed`,
 `no answer` (the broker stopped answering pings), `login refused` (it then waits 5 minutes) or
@@ -194,6 +204,18 @@ Worth knowing:
   for `rs485_timeout_ms`. Give Modbus clients a timeout of 2 s or more.
 - **Changing the prefix** leaves the old discovery configs retained on the broker under the old
   prefix: clear them with an MQTT tool.
+
+### Polling off
+
+With `poll off` the CMM sends no Modbus request of its own. Use it when something else, such as
+a screen or Home Assistant's Modbus integration, reads the controller through the gateway.
+Discovery then removes the controller's 110 entities (empty configs) and clears `…/state`.
+"Controller link" stays, and follows the gateway's traffic: connected while the controller
+answers the gateway's clients, disconnected after 3 timeouts in a row, and unknown after 5
+minutes without a reply or a timeout (nobody asked). The next reply makes it connected again.
+Switching `poll` needs no reconnect. `status` says `polling off; controller online (from the
+gateway)`, or `not heard in the last 5 minutes`. Discovery counts 24 (plus the relay's switch
+and the inputs in use) instead of 134.
 
 ## The relay
 
@@ -243,7 +265,7 @@ the contact counts once it has held for 0.1 s, so a bouncing contact changes the
 
 ## Going back to older firmware
 
-This firmware saves settings version 5. Project 1's firmware reads version 1 only, project 2's
+This firmware saves settings version 6. Project 1's firmware reads version 1 only, project 2's
 versions 1 and 2, so going back to either after a `save` (a save on the page counts) loses the
 settings: after one save it finds the other slot's older save (the settings from before), but
 only if that older firmware can read the other slot: project 1 can't read a version 2 slot, so
@@ -253,21 +275,27 @@ the passwords: have those to hand), then set them again. The bring-up console
 (`build/bringup.bin`) can also dump the EEPROM: `eedump 1024`.
 
 Coming back to this firmware after saving on older firmware can bring back an older version 3,
-4 or 5 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and
-the leftover version 3, 4 or 5 slot has a higher seq and wins. Check `show` after coming back.
-A version 4 save brings `relay_control` back as it was; the relay still starts off. A version 5
-save brings the inputs' settings back too.
+4, 5 or 6 save: the older firmware, finding no slot it can read, saves to slot A with seq 1, and
+the leftover version 3, 4, 5 or 6 slot has a higher seq and wins. Check `show` after coming
+back. A version 4 save brings `relay_control` back as it was; the relay still starts off. A
+version 5 save brings the inputs' settings back too, and a version 6 save `poll`.
 
 From version 3 on, firmware also reads later versions' saves (new settings are only ever added
 at the end), so going back from a later firmware keeps the settings this one knows. The RS232
 firmware (settings version 3) is one: going back to it keeps the settings, and it ignores
 `relay_control` (it never drives the relay). The relay firmware (settings version 4) is another:
-going back to it keeps the settings, and it ignores `input1` and `input2`.
+going back to it keeps the settings, and it ignores `input1` and `input2`. The firmware of
+versions 3 to 5 reads a version 6 save too: it ignores `poll` and polls again.
 
 Older firmware doesn't know the relay. If `relay_control` is on, set it off and let the CMM
 reconnect to the broker before you go back: that removes the "CMM relay" switch from Home
 Assistant. Otherwise the switch stays on the broker, shown as available but doing nothing; clear
 `<prefix>/switch/<node>/relay/config` and `cmm366a/<node>/relay` with an MQTT tool.
+
+Older firmware doesn't know the CMM366A device either. Its entities stay on the broker and
+turn unavailable 3 minutes later. Delete the CMM366A device in Home Assistant to remove them, or
+clear `<prefix>/sensor/<node>/cmm_*/config` (and `<prefix>/binary_sensor/<node>/cmm_unsaved/
+config`) and `cmm366a/<node>/cmm` with an MQTT tool.
 
 Older firmware doesn't know the inputs either. If `input1` or `input2` is on, set it off while
 the CMM is connected to the broker before you go back: its sensor goes from Home Assistant at
