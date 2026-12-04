@@ -430,6 +430,33 @@ as the spec intends.
   the e2e only), a broker that refuses the `relay/set` subscription, and the relay paths with
   the controller online.
 
+## The inputs, tested 2026-12-03 and 2026-12-04
+
+Step 1 on the release build of branch `inputs` (cc9fff9), 2026-12-03, the board on a B+/B-
+supply and USB. Steps 2 to 4 on 2026-12-04, on the release build of branch `poll-off`
+(e845c3e), which contains `inputs` unchanged; the power wasn't re-checked that day. The real
+HSC941 was unpowered both days. The user's broker was set for steps 3 and 4.
+
+- **The version 4 settings came through.** The first start read save 10 with both inputs off;
+  `status` said `inputs: 1 open, not used; 2 open, not used`; the hash of `show`, its `input`
+  lines left out, matched the one taken before the flash; `/api/status` `inputs` were both use
+  off, closed false.
+- **Not in use, the contacts still show.** The user bridged terminal 3 to terminal 1, then
+  terminal 4 to terminal 1, a few seconds each: `status` (read every 0.3 s) showed that input
+  `closed, not used` while bridged and `open` once released, and `/api/status` followed each
+  change. Input 1 closed twice in one bridge (the contact was re-made).
+- **In use** (`set input1 closed`, `set input2 open`, not saved): discovery went from 25 to 27
+  (polling was off). Bridging terminal 3 made input 1 `closed, active`, then `open, inactive`;
+  bridging terminal 4 made input 2 `closed, inactive`, then `open, active`. Bridges of 1 to 2 s
+  were caught cleanly. The user saw the page's Inputs station and Home Assistant's "CMM input 1"
+  and "CMM input 2" follow.
+- **Off again** (`set input1 off`, `set input2 off`, not saved): discovery back to 25, the two
+  sensors gone from Home Assistant.
+- **Left as:** both inputs off, as saved.
+- Not tested: a restart with the inputs saved on (the state right after the reconnect), the
+  inputs on USB power alone (no pull on PA6/PA7 inside the chip), and a real contact's bounce
+  beyond the one seen on 2026-12-03.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
