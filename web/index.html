@@ -142,8 +142,11 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary" name="usb_power" value="on">Switch on</button><button name="usb_power" value="off">Switch off</button><p class="msg" role="status"></p></div></form>
   <h3>Settings</h3><form id="f-relayc" data-post="settings">
-   <div class="grid-f"><label>Relay control<select name="relay_control"><option value="off">Off: never driven</option><option value="on">On: switched here, in Home Assistant and over USB</option></select></label>
-    <label>USB power<select name="usb_power"><option value="off">Off</option><option value="on">On, also after a restart</option></select></label></div>
+   <div class="grid-f"><label>Relay control<select name="relay_control"><option value="off">Off: never driven</option><option value="on">On: switched here, in Home Assistant and over USB</option></select></label></div>
+   <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
+   <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
+  <form id="f-usbc" data-post="settings">
+   <div class="grid-f"><label>USB power<select name="usb_power"><option value="off">Off</option><option value="on">On</option></select></label></div>
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
   <p class="hint">Terminals 5 NO, 6 COM, 7 NC, rated 1 A at 30 V DC: switch a contactor's coil or a charger's enable input, not mains. The relay is off after every start and during a firmware update; wire a charger through NC to keep it charging then.</p>
@@ -285,7 +288,7 @@ function draw(){
  $("rl-say").textContent=(!rly.control?"Not in use: the relay is never driven while relay control is off.":"The relay is "+(rly.on?"on":"off")+". It is off after every start.")+" USB power is "+(usb.on?"on":"off")+".";
  facts("rl-facts",[["State",!rly.control?"not in use":rly.on?"on":"off",rly.control?(rly.on?"NO closed":"NC closed"):null],["Control",rly.control?"on":"off"],["Terminals","5 NO, 6 COM, 7 NC","1 A at 30 V DC"],
   ["USB power",usb.on?"on":"off","type-A port, 5 V"]]);
- if(cfg&&cfg.usb_power!==(usb.on?"on":"off")){cfg.usb_power=usb.on?"on":"off";const s=$("f-relayc").usb_power;if(document.activeElement!==s)s.value=cfg.usb_power}/* switched elsewhere: the select follows */
+ if(cfg&&cfg.usb_power!==(usb.on?"on":"off")){cfg.usb_power=usb.on?"on":"off";const s=$("f-usbc").usb_power;if(document.activeElement!==s)s.value=cfg.usb_power}/* switched elsewhere: the select follows */
  $("f-relay").hidden=!rly.control;/* the switch only while relay control is on */
  /* Inputs */
  const ins=st.inputs||[],inUse=ins.filter(x=>x.use!=="off").length;
@@ -304,7 +307,7 @@ function fill(){
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
  const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
  $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";
- const fr=$("f-relayc");for(const n of ["relay_control","usb_power"])if(document.activeElement!==fr[n])fr[n].value=cfg[n];
+ for(const [f,n] of [["f-relayc","relay_control"],["f-usbc","usb_power"]]){const e=$(f)[n];if(document.activeElement!==e)e.value=cfg[n]}
  const fi=$("f-inputs");for(const n of ["input1","input2"])if(document.activeElement!==fi[n])fi[n].value=cfg[n];
 }
 

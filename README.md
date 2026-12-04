@@ -29,8 +29,8 @@ The hardware findings are in [NOTES.md](NOTES.md); the design is in
 - **The relay (PC0) is driven only while `relay_control` is on,** and it is off after every
   start. With `relay_control off` (the default) the firmware never drives it.
 - **The USB host port's 5 V (PC8) follows `usb_power`,** off by default. That is all the
-  firmware does with the type-A port: no USB data. The console's type-B port is a different
-  port, which PC8 can't feed.
+  firmware does with the type-A port: no USB data. The console's type-B port is a separate
+  port; PC8 doesn't power it.
 - **The inputs (PA6, PA7) are read only.** The firmware never drives them, and they change
   nothing but what it reports: not the relay, not the controller's line.
 - **One serial port at a time.** With `line rs232`, the RS485 transceiver is held in receive and
@@ -101,13 +101,11 @@ Plug in USB; the board shows up as a serial port named "CMM366A gateway".
 
 Other commands: `status` (WiFi, the gateway's counters, the line's bytes sent and heard, the
 relay, the USB power, the inputs, MQTT, the last restart's cause), `show` (the settings, never
-the passwords),
-`set <name> <value>` (`writers`, `line`, `rs485_baud`, `rs485_format`, `rs485_timeout_ms`,
-`rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`, `mqtt_port`,
-`mqtt_user`, `mqtt_prefix`, `poll`, `poll_s`, `poll_unit`, `relay_control`, `input1`,
-`input2`, `usb_power`),
-`mqtt`, `mqtt off`, `relay on`, `relay off` (see [The relay](#the-relay)), `save`, `factory`
-(erase the settings), `reset`, `dfu`, `help`.
+the passwords), `set <name> <value>` (`writers`, `line`, `rs485_baud`, `rs485_format`,
+`rs485_timeout_ms`, `rs485_turn_ms`, `mbtcp_port`, `http_port`, `module_baud`, `mqtt_host`,
+`mqtt_port`, `mqtt_user`, `mqtt_prefix`, `poll`, `poll_s`, `poll_unit`, `relay_control`,
+`input1`, `input2`, `usb_power`), `mqtt`, `mqtt off`, `relay on`, `relay off` (see
+[The relay](#the-relay)), `save`, `factory` (erase the settings), `reset`, `dfu`, `help`.
 
 `line` chooses the controller's port: `rs485` (terminals 8 B(-), 9 A(+), 10 SCR; the default) or
 `rs232` (terminals 11 RX, 12 TX, 13 GND). The four `rs485_*` settings (speed, format, reply
@@ -291,7 +289,7 @@ the power.
   `usb: power off`.
 - **The page:** the "Relay and USB" station shows it and has Switch on and Switch off, with the
   web password; like every change on the page they save the setting, so it stays after a
-  restart. The station's settings have a "USB power" select as well.
+  restart. The Settings under it have a "USB power" select of its own, with its own Save.
 - **Home Assistant:** while a broker is set, a switch, "USB power", on the CMM366A device,
   whatever `poll` is. Commands go to `cmm366a/<node>/usb/set` (exactly `ON` or `OFF`); the state
   comes back, retained, on `cmm366a/<node>/usb`. A command switches the port but isn't saved:

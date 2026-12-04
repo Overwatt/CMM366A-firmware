@@ -62,7 +62,9 @@ static void fail(mqtt_t *m, int why)
     m->backoff_ms = m->backoff_ms * 2 < MQTT_BACKOFF_MAX_MS ? m->backoff_ms * 2 : MQTT_BACKOFF_MAX_MS;
 }
 
-/* Connected: `online` (retained) on our status topic, and the subscriptions. */
+/* Connected: `online` (retained) on our status topic, and the subscriptions: Home
+ * Assistant's status (packet id 1), then each command topic that is set (packet id 2 + its
+ * index). */
 static void up(mqtt_t *m)
 {
     m->state = MQTT_UP;
