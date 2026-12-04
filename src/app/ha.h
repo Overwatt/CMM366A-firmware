@@ -1,10 +1,14 @@
 /* ha.h — Home Assistant over MQTT: the node id, the topics, one retained discovery config per
- * entity (from the hsc941 table) plus "Controller link", the "CMM relay" switch and the "CMM
- * input 1" and "CMM input 2" binary sensors, and what to publish when: after each connect and
- * each `online` from Home Assistant, the relay's state first (while its control is on), then
- * each input's (while it is on), then every config, then the controller link, then the state
- * (on change, and at least every 60 s). An input's config also goes out when its use changes.
- * One message per call. Pure C. */
+ * entity (from the hsc941 table) plus "Controller link", the "CMM relay" switch, the "CMM
+ * input 1" and "CMM input 2" binary sensors and the CMM366A device's entities (from the cmm
+ * table), and what to publish when. After each connect, each `online` from Home Assistant and
+ * each change of polling (on or off): the relay's state first (while its control is on), then
+ * each input's (while it is on), then every config (the controller's empty while polling is
+ * off, and then its last state cleared), then the controller link (from the polls, or from the
+ * gateway's traffic while polling is off), then the controller's state (while polling; on
+ * change, and at least every 60 s), then the CMM's state (at once when a slow field changes,
+ * and at least every 60 s). An input's config also goes out when its use changes. One message
+ * per call. Pure C. */
 #ifndef HA_H
 #define HA_H
 #include <stdbool.h>
@@ -15,14 +19,19 @@
 #include "poll.h"
 #include "relay.h"
 #include "inputs.h"
+#include "cmm.h"
 
-#define HA_ENTITIES    (HSC_COUNT + 4)   /* the hsc941 table's, "Controller link", "CMM relay",
-                                            "CMM input 1" and "CMM input 2" */
+#define HA_ENTITIES    (HSC_COUNT + 4 + CMM_COUNT)   /* the hsc941 table's, "Controller link",
+                                            "CMM relay", "CMM input 1", "CMM input 2" and the
+                                            cmm table's */
 #define HA_LINK        HSC_COUNT         /* "Controller link" */
 #define HA_RELAY       (HSC_COUNT + 1)   /* "CMM relay": its config while relay_control is on, an
                                             empty one (which removes it) while off */
 #define HA_INPUT1      (HSC_COUNT + 2)   /* "CMM input 1", "CMM input 2": each one's config while */
 #define HA_INPUT2      (HSC_COUNT + 3)   /* its input is on, an empty one while off */
+#define HA_CMM         (HSC_COUNT + 4)   /* the cmm table's: HA_CMM + k is cmm_entities[k] */
+#define HA_CMM_EXPIRE_S 180              /* their exp_aft: unavailable 3 minutes after the last
+                                            CMM state (it goes out at least every 60 s) */
 #define HA_NODE_MAX    16                /* "cmm366a_" + 6 hex digits + NUL */
 #define HA_PREFIX_MAX  33                /* config's CFG_PREFIX_MAX + 1 */
 #define HA_CONFIG_MAX  640               /* the longest config is about 440 bytes */
@@ -43,6 +52,13 @@ typedef struct {
     bool     in_due[INPUTS];             /* send its state (after a connect, or its use changed) */
     bool     in_sent[INPUTS], in_sent_on[INPUTS];   /* what was last sent for each */
     bool     state_due;
+    bool     poll_on;                    /* p->on as ha_tick last saw it */
+    bool     link_none;                  /* the last link sent was None (unknown: polling off
+                                            and nobody asked the controller lately) */
+    bool     clear_due;                  /* clear ~/state (polling off, after the configs) */
+    bool     cmm_due;                    /* send the CMM's state (after a connect) */
+    cmm_state_t cmm_last;                /* the last CMM state sent */
+    uint32_t t_cmm;
     hsc_snapshot_t last;                 /* the last state sent */
     uint32_t t_state;
 } ha_t;
@@ -57,10 +73,13 @@ size_t ha_config_topic(const ha_t *h, int i, char *out, size_t cap);
 /* Entity i's discovery config (JSON, NUL-terminated). */
 size_t ha_config(const ha_t *h, int i, char *out, size_t cap);
 /* Call every pass: publishes at most one message through m. r: the relay (its state goes out
- * while its control is on). in: the inputs (each one's state goes out while it is on). */
-void   ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs_t *in, uint32_t now);
-/* Discovery's progress, for display: configs sent and the entities Home Assistant gets (111,
- * plus 1 with the relay's switch, plus 1 for each input on). */
+ * while its control is on). in: the inputs (each one's state goes out while it is on). cs: the
+ * CMM's own state (and, while polling is off, the controller link from the gateway). */
+void   ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs_t *in,
+               const cmm_state_t *cs, uint32_t now);
+/* Discovery's progress, for display: configs sent and the entities Home Assistant gets (110
+ * with polling on, plus 1 for the link, 1 with the relay's switch, 1 for each input on and the
+ * CMM366A's 23). Configs sent empty don't count. */
 void   ha_progress(const ha_t *h, unsigned *sent, unsigned *total);
 
 #endif

@@ -338,7 +338,7 @@ def report():
                 bad.append(f"config without {k}: {t}")
     if len(set(ids)) != len(ids):
         bad.append("uniq_id repeated")
-    out.append(f"discovery configs: {len(configs)} (want 111), nodes: {', '.join(sorted(nodes)) or 'none'}")
+    out.append(f"discovery configs: {len(configs)} (want 134), nodes: {', '.join(sorted(nodes)) or 'none'}")
     for n in sorted(nodes):
         base = f"cmm366a/{n}"
         st = ret.get(base + "/state")
@@ -356,13 +356,25 @@ def report():
         for k in ("status", "controller"):
             if base + "/" + k not in ret:
                 bad.append("no retained " + k)
+        cm = ret.get(base + "/cmm")
+        if cm is None:
+            out.append("cmm: none retained")
+            bad.append("no retained cmm")
+        else:
+            try:
+                j = json.loads(cm)
+                out.append(f"cmm: {len(j)} values (want 23)")
+                if len(j) != 23:
+                    bad.append("cmm does not hold 23 values")
+            except ValueError:
+                bad.append("cmm not JSON")
         out.append(f"status: {ret.get(base + '/status', b'none').decode(errors='replace')}")
         out.append(f"controller: {ret.get(base + '/controller', b'none').decode(errors='replace')}")
         sw = any((mm := SWITCH.match(t)) and mm.group(2) == n for t in ret)
         out.append(f"relay: {ret.get(base + '/relay', b'none').decode(errors='replace')}, "
                    f"switch config: {'yes' if sw else 'none'}")
-    if len(configs) != 111:
-        bad.append("not 111 configs")
+    if len(configs) != 134:
+        bad.append("not 134 configs")
     out.append(f"published: {COUNTS['config']} configs, {COUNTS['state']} states; connects {COUNTS['connects']}, "
                f"wills {COUNTS['wills']}")
     out.append("verdict: " + ("OK" if not bad else "PROBLEMS: " + "; ".join(bad)))

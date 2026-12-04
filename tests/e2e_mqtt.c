@@ -20,6 +20,7 @@
 #include "poll.h"
 #include "relay.h"
 #include "inputs.h"
+#include "cmm.h"
 
 static int fd = -1;
 static bool opened;
@@ -28,6 +29,7 @@ static poll_t p;
 static ha_t h;
 static relay_t rl;
 static inputs_t inp;                  /* both off */
+static cmm_state_t cs;               /* the CMM's own: a few made-up values */
 
 static uint32_t ms(void)
 {
@@ -111,6 +113,7 @@ int main(int argc, char **argv)
     poll_init(&p, fake_send, NULL);
     poll_configure(&p, true, 1, 2);
     mqtt_configure(&m, "127.0.0.1", port, user, pass, node, will, "homeassistant/status", cmd, ms());
+    cs.rssi = -60; cs.restart = "power-on"; cs.poll = CFG_POLL_ON; cs.poll_s = 2; cs.poll_unit = 1; cs.rs485_baud = 9600;
     printf("node %s\n", node);
     uint32_t t0 = ms(), seq = 0;
     bool leaving = false;
@@ -140,7 +143,8 @@ int main(int argc, char **argv)
                    cr ? " (retained)" : "", relay_result_text(r), rl.on ? "on" : "off");
             fflush(stdout);
         }
-        ha_tick(&h, &m, &p, &rl, &inp, now);
+        cs.uptime_s = (now - t0) / 1000;
+        ha_tick(&h, &m, &p, &rl, &inp, &cs, now);
         mqtt_poll(&m, now, true);
         if (m.state != last_state) {
             mqtt_status_t s;

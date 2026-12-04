@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "version.h"
 
 void ha_node_id(const uint8_t uid[12], char out[HA_NODE_MAX])
 {
@@ -44,13 +45,17 @@ size_t ha_topic(const ha_t *h, const char *leaf, char *out, size_t cap)
 size_t ha_config_topic(const ha_t *h, int i, char *out, size_t cap)
 {
     if (i < 0 || i >= HA_ENTITIES) return 0;
-    const char *kind, *key;
+    const char *kind, *key, *pre = "";
     if (i == HA_RELAY) { kind = "switch"; key = "relay"; }
     else if (i == HA_INPUT1 || i == HA_INPUT2) { kind = "binary_sensor"; key = i == HA_INPUT1 ? "input1" : "input2"; }
     else if (i == HA_LINK) { kind = "binary_sensor"; key = "controller_link"; }
+    else if (i >= HA_CMM) {
+        const cmm_entity_t *e = &cmm_entities[i - HA_CMM];
+        kind = e->kind == CMM_BOOL ? "binary_sensor" : "sensor"; key = e->key; pre = "cmm_";
+    }
     else { kind = hsc_entities[i].type == HSC_COIL ? "binary_sensor" : "sensor"; key = hsc_entities[i].key; }
     size_t at = 0;
-    return add(out, cap, &at, "%s/%s/%s/%s/config", h->prefix, kind, h->node, key) ? at : 0;
+    return add(out, cap, &at, "%s/%s/%s/%s%s/config", h->prefix, kind, h->node, pre, key) ? at : 0;
 }
 
 size_t ha_config(const ha_t *h, int i, char *out, size_t cap)
@@ -58,6 +63,19 @@ size_t ha_config(const ha_t *h, int i, char *out, size_t cap)
     if (i < 0 || i >= HA_ENTITIES) return 0;
     size_t at = 0;
     bool ok;
+    if (i >= HA_CMM) {                     /* the CMM366A's: diagnostic, available while the CMM is */
+        const cmm_entity_t *e = &cmm_entities[i - HA_CMM];
+        ok = add(out, cap, &at, "{\"~\":\"%s\",\"name\":\"%s\",\"uniq_id\":\"%s_cmm_%s\",\"stat_t\":\"~/cmm\","
+                 "\"val_tpl\":\"{{value_json.%s}}\",", h->base, e->name, h->node, e->key, e->key);
+        if (e->kind == CMM_BOOL) ok = ok && add(out, cap, &at, "\"pl_on\":\"ON\",\"pl_off\":\"OFF\",");
+        if (e->unit) ok = ok && add(out, cap, &at, "\"unit_of_meas\":\"%s\",", e->unit);
+        if (e->dev_cla) ok = ok && add(out, cap, &at, "\"dev_cla\":\"%s\",", e->dev_cla);
+        if (e->stat_cla) ok = ok && add(out, cap, &at, "\"stat_cla\":\"%s\",", e->stat_cla);
+        ok = ok && add(out, cap, &at, "\"ent_cat\":\"diagnostic\",\"exp_aft\":%d,\"avty_t\":\"~/status\","
+                       "\"dev\":{\"ids\":[\"%s_cmm\"],\"name\":\"CMM366A\",\"mf\":\"SmartGen\","
+                       "\"mdl\":\"CMM366A-WiFi\",\"sw\":\"%s\"}}", HA_CMM_EXPIRE_S, h->node, FW_VERSION);
+        return ok ? at : 0;
+    }
     if (i == HA_RELAY) {                   /* CMM relay: a switch, available while the CMM is */
         ok = add(out, cap, &at, "{\"~\":\"%s\",\"name\":\"CMM relay\",\"uniq_id\":\"%s_relay\",\"cmd_t\":\"~/relay/set\","
                  "\"stat_t\":\"~/relay\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"avty_t\":\"~/status\",", h->base, h->node);
@@ -85,15 +103,15 @@ size_t ha_config(const ha_t *h, int i, char *out, size_t cap)
     return ok ? at : 0;
 }
 
-/* Entity i's config, or the empty one that removes it while it is off (the relay's switch while
- * relay_control is off, an input while its use is off). */
+/* Entity i's config, or the empty one that removes it while it is off (the controller's while
+ * polling is off, the relay's switch while relay_control is off, an input while its use is off). */
 static void send_config(ha_t *h, mqtt_t *m, const relay_t *r, const inputs_t *in, int i)
 {
     char topic[MQTT_TOPIC_MAX];
     size_t cap;
     uint8_t *b;
     if (!ha_config_topic(h, i, topic, sizeof topic)) return;
-    bool off = (i == HA_RELAY && !r->control) ||
+    bool off = (i < HA_LINK && !h->poll_on) || (i == HA_RELAY && !r->control) ||
                ((i == HA_INPUT1 || i == HA_INPUT2) && in->in[i - HA_INPUT1].use == INPUT_OFF);
     if (off) mqtt_publish(m, topic, "", 0, true);
     else if ((b = mqtt_payload_begin(m, topic, &cap))) {
@@ -102,9 +120,12 @@ static void send_config(ha_t *h, mqtt_t *m, const relay_t *r, const inputs_t *in
     }
 }
 
-void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs_t *in, uint32_t now)
+void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs_t *in,
+             const cmm_state_t *cs, uint32_t now)
 {
     bool connected = mqtt_take_connected(m), ha_online = mqtt_take_ha_online(m);   /* take both */
+    bool poll_changed = p->on != h->poll_on;
+    h->poll_on = p->on;
     h->relay_control = r->control;
     for (int i = 0; i < INPUTS; i++)
         if (in->in[i].use != h->in_use[i]) {   /* its setting changed: its config and its state */
@@ -112,11 +133,13 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs
             h->in_cfg_due[i] = true;
             h->in_due[i] = true;
         }
-    if (connected || ha_online) {          /* (re)send everything */
+    if (connected || ha_online || poll_changed) {   /* (re)send everything */
         h->next = 0;
         h->link_due = true;
         h->state_due = true;
         h->relay_due = true;
+        h->cmm_due = true;
+        h->clear_due = !p->on;             /* polling off: the controller's last values go */
         for (int i = 0; i < INPUTS; i++) { h->in_due[i] = true; h->in_cfg_due[i] = false; }   /* discovery sends the configs */
     }
     if (!mqtt_ready(m)) return;
@@ -148,31 +171,56 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs
         h->next++;
         return;
     }
+    if (h->clear_due) {                    /* polling off: clear the controller's retained state */
+        if (ha_topic(h, "state", topic, sizeof topic) && mqtt_publish(m, topic, "", 0, true)) h->clear_due = false;
+        return;
+    }
     for (int i = 0; i < INPUTS; i++) {     /* an input's config after its use changed */
         if (!h->in_cfg_due[i]) continue;
         h->in_cfg_due[i] = false;
         send_config(h, m, r, in, HA_INPUT1 + i);
         return;
     }
-    bool known = p->on && (p->online || p->fails >= POLL_OFFLINE_AFTER);    /* ruling 2 */
-    if (known && (h->link_due || !h->link_sent || p->online != h->link_online)) {
-        const char *v = p->online ? "online" : "offline";
+    bool known, online;                    /* the controller link: the polls', or the gateway's traffic's */
+    if (p->on) { known = p->online || p->fails >= POLL_OFFLINE_AFTER; online = p->online; }   /* ruling 2 */
+    else { known = cs->gw_known; online = cs->gw_online; }
+    if (!p->on && !known && h->link_sent && !h->link_none) {   /* nobody asked for 5 minutes: unknown */
+        if (ha_topic(h, "controller", topic, sizeof topic) && mqtt_publish(m, topic, "None", 4, true))
+            h->link_none = true;
+        return;
+    }
+    if (known && (h->link_due || !h->link_sent || h->link_none || online != h->link_online)) {
+        const char *v = online ? "online" : "offline";
         if (ha_topic(h, "controller", topic, sizeof topic) && mqtt_publish(m, topic, v, strlen(v), true)) {
-            if (p->online) h->state_due = true;          /* the values, at once */
-            h->link_online = p->online;
+            if (online) h->state_due = true;          /* the values, at once (while polling) */
+            h->link_online = online;
+            h->link_none = false;
             h->link_sent = true;
             h->link_due = false;
         }
         return;
     }
-    if (!p->on || !p->have || !p->online || !h->link_sent || !h->link_online) return;
-    if (!h->state_due && !memcmp(&h->last, &p->snap, sizeof h->last) && now - h->t_state < HA_STATE_MS) return;
-    if (!ha_topic(h, "state", topic, sizeof topic) || !(b = mqtt_payload_begin(m, topic, &cap))) return;
-    size_t n = hsc_state_json(&p->snap, (char *)b, cap);
-    if (n && mqtt_payload_end(m, topic, n, true)) {
-        h->last = p->snap;
-        h->t_state = now;
-        h->state_due = false;
+    if (p->on && p->have && p->online && h->link_sent && h->link_online &&
+        (h->state_due || memcmp(&h->last, &p->snap, sizeof h->last) || now - h->t_state >= HA_STATE_MS)) {
+        if (ha_topic(h, "state", topic, sizeof topic) && (b = mqtt_payload_begin(m, topic, &cap))) {
+            size_t n = hsc_state_json(&p->snap, (char *)b, cap);
+            if (n && mqtt_payload_end(m, topic, n, true)) {
+                h->last = p->snap;
+                h->t_state = now;
+                h->state_due = false;
+            }
+        }
+        return;
+    }
+    if (h->cmm_due || !cmm_same(cs, &h->cmm_last) || now - h->t_cmm >= HA_STATE_MS) {   /* the CMM's, last */
+        if (ha_topic(h, "cmm", topic, sizeof topic) && (b = mqtt_payload_begin(m, topic, &cap))) {
+            size_t n = cmm_state_json(cs, (char *)b, cap);
+            if (n && mqtt_payload_end(m, topic, n, true)) {
+                h->cmm_last = *cs;
+                h->t_cmm = now;
+                h->cmm_due = false;
+            }
+        }
     }
 }
 
@@ -180,8 +228,8 @@ void ha_progress(const ha_t *h, unsigned *sent, unsigned *total)
 {
     *sent = *total = 0;
     for (int i = 0; i < HA_ENTITIES; i++) {
-        bool on = i < HA_RELAY || (i == HA_RELAY && h->relay_control) ||
-                  (i >= HA_INPUT1 && h->in_use[i - HA_INPUT1] != INPUT_OFF);
+        bool on = (i < HA_LINK && h->poll_on) || i == HA_LINK || (i == HA_RELAY && h->relay_control) ||
+                  ((i == HA_INPUT1 || i == HA_INPUT2) && h->in_use[i - HA_INPUT1] != INPUT_OFF) || i >= HA_CMM;
         if (!on) continue;
         (*total)++;
         if (i < h->next) (*sent)++;

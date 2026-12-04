@@ -23,6 +23,7 @@
 #include "ha.h"
 #include "relay.h"
 #include "inputs.h"
+#include "cmm.h"
 #ifdef CMM_DEBUG
 #include "modlog.h"
 #endif
@@ -41,6 +42,7 @@ static poll_t pl;                     /* the two reads (poll.c builds them) */
 static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
+static cmm_state_t cs;                /* the CMM's own state for Home Assistant (cmm.c): zero until Task 4 fills it */
 static inputs_t inp;                  /* the inputs (inputs.c): use from the settings, the pins every pass */
 
 /* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
@@ -579,7 +581,7 @@ int main(void) {
         poll_tick(&pl, board_ms());
         inputs_read();                     /* ha then sends a debounced change */
         relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
-        ha_tick(&ha, &mq, &pl, &rl, &inp, board_ms());  /* at most one message, sent by mqtt_poll */
+        ha_tick(&ha, &mq, &pl, &rl, &inp, &cs, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
         net_status(&net, &ns);
         mqtt_poll(&mq, board_ms(), ns.state == NET_UP);
