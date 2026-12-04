@@ -457,6 +457,39 @@ HSC941 was unpowered both days. The user's broker was set for steps 3 and 4.
   inputs on USB power alone (no pull on PA6/PA7 inside the chip), and a real contact's bounce
   beyond the one seen on 2026-12-03.
 
+## Polling off, tested 2026-12-04
+
+The release build of branch `poll-off` (e845c3e), flashed over the inputs' release build
+(cc9fff9). The real HSC941 was unpowered; the user's own screen (an ESP32-P4) polled it through
+the gateway the whole time, as one Modbus TCP client, so every request timed out and the
+gateway's alarm was on. No broker was set at the flash; the user set one for the Home Assistant
+steps (and saved: save 12, which kept `poll off` too).
+
+- **The version 5 settings came through.** The first start read save 11: `show` matched the
+  one taken before the flash, plus `poll on`.
+- **No requests of the CMM's own with polling off.** After `set poll off`, the line's sent
+  bytes stayed 8 times the gateway's request count throughout (each one the screen's).
+  `/api/status`'s `poll` said `"from":"gateway"`, known, not online (the alarm: 3 timeouts in a
+  row); `/api/settings` said `poll` off.
+- **Home Assistant, polling off:** discovery 25/25 (24, plus the relay's switch); `status`
+  said `polling off; controller offline (3 timeouts in a row)`. The user saw the Generator
+  device lose the controller's 110 values and keep "Controller link" (disconnected) and the
+  relay's switch, and the new CMM366A device with its 23 diagnostic entities. The CMM published
+  once a minute (its state); the screen kept one connection, so no client-count churn.
+- **The link turns unknown when nobody asks.** The user stopped the screen: about 5 minutes
+  after its last request `status` said `controller not heard lately`, `/api/status` known
+  false, and the user saw "Controller link" unknown. Started again: `offline (3 timeouts in a
+  row)` at once. The gateway counted 2 clients for a while (the old connection not yet closed).
+- **Polling back on needs no reconnect.** `set poll on`: discovery 135/135 with connects still
+  1, and the link `offline (no answer)` after 3 failed polls. `set poll off`: 25/25, still one
+  connect. While polling was on with the controller silent, the publish count rose by about 2
+  every poll cycle; not explained (a guess: the screen reconnecting while its requests waited
+  behind the CMM's 1 s timeouts, each client-count change sending the CMM's state).
+- **Left as:** `poll off` (saved, save 12), the user's broker set, both inputs off. `status`
+  says `unsaved changes` after the sets even though the settings equal the saved ones.
+- Not tested: the link `online` (the HSC941 answering), a restart with polling off (the link
+  `None` at the connect: host tests only), and Home Assistant customisations across off and on.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
