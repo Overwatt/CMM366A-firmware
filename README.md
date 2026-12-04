@@ -7,7 +7,8 @@ firmware stays on the local network:
 - a **Modbus TCP gateway** on port 502: clients on the LAN reach the controller's Modbus RTU
   (RS485, or RS232 by a setting), one request on the line at a time;
 - **MQTT** to your broker, with **Home Assistant discovery**: the controller's 110 values and a
-  "Controller link" show up as one "Generator" device;
+  "Controller link" show up as a "Generator" device, and the CMM's own health as a "CMM366A"
+  device;
 - a **settings page** on port 80, and a **USB console**, to set it up.
 
 Project 1 was the gateway; project 2 added MQTT with Home Assistant discovery; then a setting
@@ -214,8 +215,8 @@ Discovery then removes the controller's 110 entities (empty configs) and clears 
 answers the gateway's clients, disconnected after 3 timeouts in a row, and unknown after 5
 minutes without a reply or a timeout (nobody asked). The next reply makes it connected again.
 Switching `poll` needs no reconnect. `status` says `polling off; controller online (from the
-gateway)`, or `not heard in the last 5 minutes`. Discovery counts 24 (plus the relay's switch
-and the inputs in use) instead of 134.
+gateway)`, or `not heard in the last 5 minutes`. The `status` discovery count is 24 (plus
+the relay's switch and the inputs in use) instead of 134.
 
 ## The relay
 
