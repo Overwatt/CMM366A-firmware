@@ -37,8 +37,9 @@ t ha     -Isrc/lib -Isrc/app tests/test_ha.c src/app/ha.c src/app/hsc941.c src/a
 # or board_relay_enable at all (comments included). board.c makes PC0 an output in one place.
 # The inputs (PA6, PA7) are read only: board.c never makes either an output.
 # Only main.c drives the USB host port's 5 V after board_init: outside main.c and board.[ch]
-# nothing in src may mention board_usb_power. board.c makes PC8 an output in one place, high (off), writes it in one place
-# (board_usb_power) and never lists it in the LED table (leds() would drive it on every pass).
+# nothing in src may mention board_usb_power. board.c makes PC8 an output in one place, high
+# (off), writes it in one place (board_usb_power) and never lists it in the LED table (leds()
+# would drive it on every pass).
 own=$(grep -rn 'modbus_local(' src/app src/hw | grep -v '^src/app/gateway\.c:')
 k=$(grep -c 'modbus_local(' src/app/gateway.c)
 via=$(grep -rn 'gateway_local(' src/app src/hw | grep -v -e '^src/app/gateway\.[ch]:' -e '^src/app/main\.c:')
