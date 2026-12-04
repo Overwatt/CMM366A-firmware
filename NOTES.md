@@ -490,6 +490,33 @@ steps (and saved: save 12, which kept `poll off` too).
 - Not tested: the link `online` (the HSC941 answering), a restart with polling off (the link
   `None` at the connect: host tests only), and Home Assistant customisations across off and on.
 
+## USB power, tested 2026-12-04
+
+The release build of branch `usb-power` (76aa4c2), flashed over the polling-off build. The
+controller was unpowered, the user's screen polled it through the gateway, and the user's
+broker was set (relay control on, polling off, both inputs off). A small USB device of the
+user's was on the type-A port.
+
+- **The version 6 settings came through.** The first start read save 12 with
+  `usb_power off`: `show` matched the one taken before the flash, plus that line. `status`
+  said `usb: power off`; discovery 26/26 (25, plus the relay's switch).
+- **The console:** `set usb_power on` turned the green corner LED and the device on, and
+  `status` said `usb: power on` with unsaved changes; `set usb_power off` turned both off.
+- **Home Assistant:** the CMM366A device showed "USB power". ON from Home Assistant turned the
+  port, the LED and the device on (`show`: `usb_power on`, unsaved), and the CMM366A's "Unsaved
+  settings" came on. After the user's OFF, `status` still said `usb: power on` twice, about
+  15 s apart; a minute later the user reported it working as expected and the board said off.
+  Most likely the checks came before the OFF was pressed; a lost command isn't ruled out.
+- **The page:** the user pressed Switch on, off and on: each said "Saved", and the board ended
+  at `usb: power on`, no unsaved changes, save 16 (four saves for the three presses the user
+  named; `show` otherwise unchanged).
+- **At start:** with `usb_power on` saved, `reset`: 4 s after the restart `status` said
+  `usb: power on` while MQTT was still waiting for WiFi. The user saw the LED and the device
+  stay on throughout (the off from reset to `main`'s first pass is too short to see).
+- **Left as:** `usb_power on` (saved, save 16), the rest as before.
+- Not seen: the LED during the flash (PC8 floats while the ROM bootloader runs). Not measured:
+  the port's current or its limit.
+
 ## MXCHIP AT command set (user's PDF, "Command Detail | Documentation- MXCHIP", 56 pages)
 
 The PDF was saved from docs.mxchip.com (WiFi/BLE AT → Command Detail). It is MXCHIP's: keep it out
