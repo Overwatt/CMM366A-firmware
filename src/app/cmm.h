@@ -34,14 +34,16 @@ typedef struct {
     uint32_t rs485_baud;
     uint16_t rs485_timeout_ms, rs485_turn_ms, mbtcp_port, http_port, poll_s;
     bool     unsaved;               /* settings changed since the last save */
-    /* for ha's controller link while polling is off (gateway_link); not in the JSON */
+    /* for ha, not in the JSON: the controller link while polling is off (gateway_link), and the
+       USB port's power (cfg.usb_power), which ha sends on its own topic */
     bool     gw_known, gw_online;
+    bool     usb_power;
 } cmm_state_t;
 
 /* The settings' fields from c. */
 void   cmm_settings(cmm_state_t *s, const cfg_t *c);
 /* True if every slow field is equal (restart compared as text; NULL equals only NULL). The live
- * fields and gw_known, gw_online don't count. */
+ * fields and gw_known, gw_online, usb_power don't count. */
 bool   cmm_same(const cmm_state_t *a, const cmm_state_t *b);
 /* {"rssi":...,"unsaved":"ON"}: every table key, in table order, NUL-terminated. Returns its
  * length, 0 if cap is too small. */

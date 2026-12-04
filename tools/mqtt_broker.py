@@ -314,7 +314,7 @@ def serve(opts, ready=None):
     ls.close()
 
 
-CONFIG = re.compile(r"^(.+)/(sensor|binary_sensor)/(cmm366a_[0-9a-f]{6})/([a-z0-9_]+)/config$")
+CONFIG = re.compile(r"^(.+)/(sensor|binary_sensor|switch)/(cmm366a_[0-9a-f]{6})/([a-z0-9_]+)/config$")
 SWITCH = re.compile(r"^(.+)/switch/(cmm366a_[0-9a-f]{6})/relay/config$")
 
 
@@ -338,7 +338,10 @@ def report():
                 bad.append(f"config without {k}: {t}")
     if len(set(ids)) != len(ids):
         bad.append("uniq_id repeated")
-    out.append(f"discovery configs: {len(configs)} (want 134), nodes: {', '.join(sorted(nodes)) or 'none'}")
+    # 110 controller entities, the link, the USB power's switch and the CMM366A's 23; and the
+    # relay's switch while relay_control is on
+    want = 136 if any(SWITCH.match(t) for t in configs) else 135
+    out.append(f"discovery configs: {len(configs)} (want {want}), nodes: {', '.join(sorted(nodes)) or 'none'}")
     for n in sorted(nodes):
         base = f"cmm366a/{n}"
         st = ret.get(base + "/state")
@@ -353,7 +356,7 @@ def report():
                     bad.append("state does not hold 110 values")
             except ValueError:
                 bad.append("state not JSON")
-        for k in ("status", "controller"):
+        for k in ("status", "controller", "usb"):
             if base + "/" + k not in ret:
                 bad.append("no retained " + k)
         cm = ret.get(base + "/cmm")
@@ -370,11 +373,12 @@ def report():
                 bad.append("cmm not JSON")
         out.append(f"status: {ret.get(base + '/status', b'none').decode(errors='replace')}")
         out.append(f"controller: {ret.get(base + '/controller', b'none').decode(errors='replace')}")
+        out.append(f"usb: {ret.get(base + '/usb', b'none').decode(errors='replace')}")
         sw = any((mm := SWITCH.match(t)) and mm.group(2) == n for t in ret)
         out.append(f"relay: {ret.get(base + '/relay', b'none').decode(errors='replace')}, "
                    f"switch config: {'yes' if sw else 'none'}")
-    if len(configs) != 134:
-        bad.append("not 134 configs")
+    if len(configs) != want:
+        bad.append(f"not {want} configs")
     out.append(f"published: {COUNTS['config']} configs, {COUNTS['state']} states; connects {COUNTS['connects']}, "
                f"wills {COUNTS['wills']}")
     out.append("verdict: " + ("OK" if not bad else "PROBLEMS: " + "; ".join(bad)))

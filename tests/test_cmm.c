@@ -51,6 +51,7 @@ static void test_settings(void)
 static void test_json(void)
 {
     cmm_state_t s = sample();
+    s.usb_power = true;                                      /* not in the JSON: ha sends it on ~/usb */
     char b[1024];
     size_t n = cmm_state_json(&s, b, sizeof b);
     assert(n > 0 && n < sizeof b && n == strlen(b) && json_ok(b, n));
@@ -89,7 +90,7 @@ static void test_same(void)
     cmm_state_t a = sample(), b = a;
     assert(cmm_same(&a, &b));
     b.rssi = -70; b.uptime_s++; b.requests++; b.replies++; b.exceptions++; b.timeouts++;
-    b.gw_known = !b.gw_known; b.gw_online = true;
+    b.gw_known = !b.gw_known; b.gw_online = true; b.usb_power = !b.usb_power;
     assert(cmm_same(&a, &b));                                /* the live fields and the link don't count */
     char other[] = "power-on";                               /* the same text elsewhere: the same */
     b = a; b.restart = other; assert(cmm_same(&a, &b));

@@ -34,6 +34,7 @@ static void test_topics(void)
     assert(ha_config_topic(&h, HA_RELAY, t, sizeof t) && !strcmp(t, "homeassistant/switch/cmm366a_509959/relay/config"));
     assert(ha_config_topic(&h, HA_INPUT1, t, sizeof t) && !strcmp(t, "homeassistant/binary_sensor/cmm366a_509959/input1/config"));
     assert(ha_config_topic(&h, HA_INPUT2, t, sizeof t) && !strcmp(t, "homeassistant/binary_sensor/cmm366a_509959/input2/config"));
+    assert(ha_config_topic(&h, HA_USB, t, sizeof t) && !strcmp(t, "homeassistant/switch/cmm366a_509959/usb/config"));
     assert(ha_config_topic(&h, HA_CMM, t, sizeof t) && !strcmp(t, "homeassistant/sensor/cmm366a_509959/cmm_rssi/config"));
     assert(ha_config_topic(&h, HA_ENTITIES - 1, t, sizeof t) &&
            !strcmp(t, "homeassistant/binary_sensor/cmm366a_509959/cmm_unsaved/config"));
@@ -52,6 +53,7 @@ static const char *uniq_key(int i, char *buf, size_t n)
     if (i == HA_RELAY) return "relay";
     if (i == HA_INPUT1) return "input1";
     if (i == HA_INPUT2) return "input2";
+    if (i == HA_USB) return "usb";
     snprintf(buf, n, "cmm_%s", cmm_entities[i - HA_CMM].key);
     return buf;
 }
@@ -106,6 +108,11 @@ static void test_configs(void)
         "\"dev\":{\"ids\":[\"cmm366a_509959\"],\"name\":\"Generator\",\"mf\":\"SmartGen\",\"mdl\":\"HSC941\"}}"));
     assert(strstr(c[HA_INPUT2], "\"name\":\"CMM input 2\",\"uniq_id\":\"cmm366a_509959_input2\",\"stat_t\":\"~/input2\""));
     assert(!strstr(c[HA_INPUT1], "dev_cla") && !strstr(c[HA_INPUT1], "cmd_t"));
+    assert(!strcmp(c[HA_USB],
+        "{\"~\":\"cmm366a/cmm366a_509959\",\"name\":\"USB power\",\"uniq_id\":\"cmm366a_509959_usb\","
+        "\"cmd_t\":\"~/usb/set\",\"stat_t\":\"~/usb\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"avty_t\":\"~/status\","
+        "\"dev\":{\"ids\":[\"cmm366a_509959_cmm\"],\"name\":\"CMM366A\",\"mf\":\"SmartGen\",\"mdl\":\"CMM366A-WiFi\","
+        "\"sw\":\"" FW_VERSION "\"}}"));
     assert(!strcmp(c[HA_CMM],
         "{\"~\":\"cmm366a/cmm366a_509959\",\"name\":\"WiFi signal\",\"uniq_id\":\"cmm366a_509959_cmm_rssi\","
         "\"stat_t\":\"~/cmm\",\"val_tpl\":\"{{value_json.rssi}}\",\"unit_of_meas\":\"dBm\",\"dev_cla\":\"signal_strength\","
@@ -130,6 +137,7 @@ static const char *const RELAY_CMDS[MQTT_CMDS] = {"cmm366a/cmm366a_509959/relay/
 
 /* The PUBLISH packets in out (others skipped), then out emptied. */
 static bool keep_cmm;                 /* collect() keeps .../cmm messages only while set */
+static bool keep_usb;                 /* ... and .../usb ones */
 static struct { int n; char topic[400][MQTT_TOPIC_MAX]; char payload[400][HSC_JSON_MAX + 1]; bool retain[400]; } Q;
 static void collect(void)
 {
@@ -142,6 +150,7 @@ static void collect(void)
         if (first >> 4 == MQTT_PUBLISH) {
             size_t tl = (size_t)out[k] << 8 | out[k + 1];
             if (!keep_cmm && tl >= 4 && !memcmp(out + k + 2 + tl - 4, "/cmm", 4)) { at = k + len; continue; }
+            if (!keep_usb && tl >= 4 && !memcmp(out + k + 2 + tl - 4, "/usb", 4)) { at = k + len; continue; }
             assert(Q.n < 400 && tl < MQTT_TOPIC_MAX && len - 2 - tl <= HSC_JSON_MAX);
             memcpy(Q.topic[Q.n], out + k + 2, tl);
             memcpy(Q.payload[Q.n], out + k + 2 + tl, len - 2 - tl);
@@ -202,7 +211,7 @@ static void test_flow(void)
     assert(h.next == HA_ENTITIES);
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 1 + CMM_COUNT && total == HSC_COUNT + 1 + CMM_COUNT);   /* 134: no switch, no inputs */
+    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);   /* 135: the USB power's switch; no relay, no inputs */
     /* the first good poll: controller online, then the state */
     p.have = true; p.online = true; p.snap.regs[0] = 231;
     tick(5);
@@ -264,7 +273,7 @@ static void test_relay_flow(void)
     assert(!strcmp(Q.topic[2 + HA_RELAY], t) && Q.retain[2 + HA_RELAY] && strstr(Q.payload[2 + HA_RELAY], "\"name\":\"CMM relay\""));
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);   /* 135: with the switch */
+    assert(sent == HSC_COUNT + 3 + CMM_COUNT && total == HSC_COUNT + 3 + CMM_COUNT);   /* 136: with the relay's switch */
     /* a change: at once; none: nothing */
     relay_set(&rl, true);
     tick(3); collect();
@@ -283,7 +292,7 @@ static void test_relay_flow(void)
     relay_control(&rl, false);
     tick(1000); collect(); assert(Q.n == 0);
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 1 + CMM_COUNT && total == HSC_COUNT + 1 + CMM_COUNT);
+    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);
 }
 
 static void test_inputs_flow(void)
@@ -315,7 +324,7 @@ static void test_inputs_flow(void)
     assert(Q.payload[2 + HA_RELAY][0] == 0);
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);  /* 135: the controller's 111, input 1 and the CMM366A's 23 */
+    assert(sent == HSC_COUNT + 3 + CMM_COUNT && total == HSC_COUNT + 3 + CMM_COUNT);   /* 136: the controller's 111, input 1, USB power and the CMM366A's 23 */
     /* the contact closes: nothing until it has held 100 ms, then ON once */
     tick_with(closed1, INPUT_DEBOUNCE_MS); collect(); assert(Q.n == 0);
     tick_with(closed1, 1); collect();
@@ -332,7 +341,7 @@ static void test_inputs_flow(void)
     assert(Q.n == 2 && !strcmp(Q.topic[0], "cmm366a/cmm366a_509959/input2") && !strcmp(Q.payload[0], "OFF") && Q.retain[0]);
     assert(!strcmp(Q.topic[1], t2) && Q.retain[1] && strstr(Q.payload[1], "\"name\":\"CMM input 2\""));
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 3 + CMM_COUNT && total == HSC_COUNT + 3 + CMM_COUNT);
+    assert(sent == HSC_COUNT + 4 + CMM_COUNT && total == HSC_COUNT + 4 + CMM_COUNT);
     /* Home Assistant restarts: both states first, then every config */
     mqtt_rx(&m, birth, sizeof birth - 1, now);
     tick_with(closed1, 400); collect();
@@ -345,7 +354,7 @@ static void test_inputs_flow(void)
     assert(Q.n == 1 && !strcmp(Q.topic[0], t1) && Q.payload[0][0] == 0 && Q.retain[0]);
     tick_with(bothopen, 300); collect(); assert(Q.n == 0);
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);
+    assert(sent == HSC_COUNT + 3 + CMM_COUNT && total == HSC_COUNT + 3 + CMM_COUNT);
 }
 
 static void test_cmm_flow(void)
@@ -423,7 +432,7 @@ static void test_poll_off_flow(void)
     assert(!strcmp(Q.topic[3 + HA_ENTITIES], "cmm366a/cmm366a_509959/cmm") && strstr(Q.payload[3 + HA_ENTITIES], "\"poll\":\"off\""));
     unsigned sent, total;
     ha_progress(&h, &sent, &total);
-    assert(sent == 1 + CMM_COUNT && total == 1 + CMM_COUNT);  /* 24: the link and the CMM366A's */
+    assert(sent == 2 + CMM_COUNT && total == 2 + CMM_COUNT);   /* 25: the link, USB power and the CMM366A's */
     /* the controller answers a client through the gateway: online; 3 timeouts in a row: offline */
     cs.gw_known = true; cs.gw_online = true;
     tick(3); collect();
@@ -463,7 +472,7 @@ static void test_poll_off_flow(void)
     for (int i = 0; i < HA_LINK; i++) assert(Q.payload[i][0] == '{' && json_ok(Q.payload[i], strlen(Q.payload[i])));
     assert(!strcmp(Q.topic[HA_ENTITIES], "cmm366a/cmm366a_509959/cmm"));
     ha_progress(&h, &sent, &total);
-    assert(sent == HSC_COUNT + 1 + CMM_COUNT && total == HSC_COUNT + 1 + CMM_COUNT);
+    assert(sent == HSC_COUNT + 2 + CMM_COUNT && total == HSC_COUNT + 2 + CMM_COUNT);
     /* off again: the controller's configs empty, the clear, the gateway's link at once, the CMM's state */
     p.on = false;
     tick(400); collect();
@@ -472,6 +481,66 @@ static void test_poll_off_flow(void)
     assert(!strcmp(Q.topic[HA_ENTITIES + 1], "cmm366a/cmm366a_509959/controller") && !strcmp(Q.payload[HA_ENTITIES + 1], "online"));
     assert(!strcmp(Q.topic[HA_ENTITIES + 2], "cmm366a/cmm366a_509959/cmm"));
     keep_cmm = false;
+}
+
+static void test_usb_flow(void)
+{
+    static const uint8_t birth[] = "\x30\x1C\x00\x14" "homeassistant/status" "online";
+    char t[MQTT_TOPIC_MAX];
+    memset(&rl, 0, sizeof rl);
+    memset(&inp, 0, sizeof inp);
+    memset(&cs, 0, sizeof cs);
+    relay_control(&rl, true);                                 /* the relay's state goes out too: the order */
+    mqtt_init(&m, &io);
+    mqtt_configure(&m, "broker.example", 1883, "", "", "cmm366a_509959", "cmm366a/cmm366a_509959/status",
+                   "homeassistant/status", RELAY_CMDS, now);
+    ha_init(&h, "cmm366a_509959", "homeassistant");
+    ha_config_topic(&h, HA_USB, t, sizeof t);
+    memset(&p, 0, sizeof p);
+    p.on = true;
+    keep_usb = true;
+    outn = 0;
+    connect();
+    tick(400); collect();
+    /* online, the relay's state, the USB power's (off, retained), then every config with the switch's */
+    assert(Q.n == 1 + 2 + HA_ENTITIES);
+    assert(!strcmp(Q.topic[1], "cmm366a/cmm366a_509959/relay") && !strcmp(Q.payload[1], "OFF"));
+    assert(!strcmp(Q.topic[2], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[2], "OFF") && Q.retain[2]);
+    assert(!strcmp(Q.topic[3 + HA_USB], t) && Q.retain[3 + HA_USB] && strstr(Q.payload[3 + HA_USB], "\"name\":\"USB power\""));
+    unsigned sent, total;
+    ha_progress(&h, &sent, &total);
+    assert(sent == HSC_COUNT + 3 + CMM_COUNT && total == HSC_COUNT + 3 + CMM_COUNT);   /* 136: with the relay's switch */
+    /* the setting changes (a command, the page, the console): ON at once, retained; no change: nothing */
+    cs.usb_power = true;
+    tick(3); collect();
+    assert(Q.n == 1 && !strcmp(Q.topic[0], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[0], "ON") && Q.retain[0]);
+    tick(1000); collect(); assert(Q.n == 0);
+    /* the relay and the USB power change together: the relay's first */
+    relay_set(&rl, true); cs.usb_power = false;
+    tick(3); collect();
+    assert(Q.n == 2 && !strcmp(Q.topic[0], "cmm366a/cmm366a_509959/relay") && !strcmp(Q.payload[0], "ON"));
+    assert(!strcmp(Q.topic[1], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[1], "OFF"));
+    /* Home Assistant restarts: the relay's state, the USB power's, then every config */
+    mqtt_rx(&m, birth, sizeof birth - 1, now);
+    tick(400); collect();
+    assert(Q.n == 2 + HA_ENTITIES && !strcmp(Q.topic[0], "cmm366a/cmm366a_509959/relay"));
+    assert(!strcmp(Q.topic[1], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[1], "OFF"));
+    /* polling off: everything afresh, the USB power's state among it; its switch stays */
+    p.on = false; cs.usb_power = true;
+    tick(400); collect();
+    assert(!strcmp(Q.topic[1], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[1], "ON"));
+    assert(!strcmp(Q.topic[2 + HA_USB], t) && strstr(Q.payload[2 + HA_USB], "\"name\":\"USB power\""));
+    ha_progress(&h, &sent, &total);
+    assert(sent == 3 + CMM_COUNT && total == 3 + CMM_COUNT);   /* 26: the link, both switches, the CMM366A's */
+    /* a reconnect: online, the relay's state, the USB power's */
+    mqtt_closed(&m, MQTT_WHY_CLOSED, now);
+    tick(MQTT_BACKOFF_MS + 1);
+    mqtt_opened(&m, now); tick(1);
+    mqtt_rx(&m, (const uint8_t *)"\x20\x02\x00\x00", 4, now);
+    tick(400); collect();
+    assert(!strcmp(Q.payload[0], "online") && !strcmp(Q.topic[1], "cmm366a/cmm366a_509959/relay"));
+    assert(!strcmp(Q.topic[2], "cmm366a/cmm366a_509959/usb") && !strcmp(Q.payload[2], "ON") && Q.retain[2]);
+    keep_usb = false;
 }
 
 /* Polling on and never answered (the link never sent), then switched off while the gateway
@@ -503,6 +572,7 @@ static void test_poll_off_unknown(void)
 int main(void)
 {
     test_node(); test_topics(); test_configs(); test_flow(); test_relay_flow(); test_inputs_flow(); test_cmm_flow(); test_poll_off_flow(); test_poll_off_unknown();
+    test_usb_flow();
     puts("OK");
     return 0;
 }

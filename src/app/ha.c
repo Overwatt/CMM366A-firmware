@@ -47,7 +47,7 @@ size_t ha_config_topic(const ha_t *h, int i, char *out, size_t cap)
 {
     if (i < 0 || i >= HA_ENTITIES) return 0;
     const char *kind, *key, *pre = "";
-    if (i == HA_RELAY) { kind = "switch"; key = "relay"; }
+    if (i == HA_RELAY || i == HA_USB) { kind = "switch"; key = i == HA_RELAY ? "relay" : "usb"; }
     else if (i == HA_INPUT1 || i == HA_INPUT2) { kind = "binary_sensor"; key = i == HA_INPUT1 ? "input1" : "input2"; }
     else if (i == HA_LINK) { kind = "binary_sensor"; key = "controller_link"; }
     else if (i >= HA_CMM) {
@@ -72,12 +72,12 @@ size_t ha_config(const ha_t *h, int i, char *out, size_t cap)
         if (e->unit) ok = ok && add(out, cap, &at, "\"unit_of_meas\":\"%s\",", e->unit);
         if (e->dev_cla) ok = ok && add(out, cap, &at, "\"dev_cla\":\"%s\",", e->dev_cla);
         if (e->stat_cla) ok = ok && add(out, cap, &at, "\"stat_cla\":\"%s\",", e->stat_cla);
-        ok = ok && add(out, cap, &at, "\"ent_cat\":\"diagnostic\",\"exp_aft\":%d,\"avty_t\":\"~/status\","
-                       "\"dev\":{\"ids\":[\"%s_cmm\"],\"name\":\"CMM366A\",\"mf\":\"SmartGen\","
-                       "\"mdl\":\"CMM366A-WiFi\",\"sw\":\"%s\"}}", HA_CMM_EXPIRE_S, h->node, FW_VERSION);
-        return ok ? at : 0;
-    }
-    if (i == HA_RELAY) {                   /* CMM relay: a switch, available while the CMM is */
+        ok = ok && add(out, cap, &at, "\"ent_cat\":\"diagnostic\",\"exp_aft\":%d,\"avty_t\":\"~/status\",",
+                       HA_CMM_EXPIRE_S);
+    } else if (i == HA_USB) {              /* USB power: a switch, available while the CMM is */
+        ok = add(out, cap, &at, "{\"~\":\"%s\",\"name\":\"USB power\",\"uniq_id\":\"%s_usb\",\"cmd_t\":\"~/usb/set\","
+                 "\"stat_t\":\"~/usb\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"avty_t\":\"~/status\",", h->base, h->node);
+    } else if (i == HA_RELAY) {            /* CMM relay: a switch, available while the CMM is */
         ok = add(out, cap, &at, "{\"~\":\"%s\",\"name\":\"CMM relay\",\"uniq_id\":\"%s_relay\",\"cmd_t\":\"~/relay/set\","
                  "\"stat_t\":\"~/relay\",\"pl_on\":\"ON\",\"pl_off\":\"OFF\",\"avty_t\":\"~/status\",", h->base, h->node);
     } else if (i == HA_INPUT1 || i == HA_INPUT2) {   /* CMM input N: available while the CMM is */
@@ -100,7 +100,11 @@ size_t ha_config(const ha_t *h, int i, char *out, size_t cap)
         if (e->flags & HSC_DIAG) ok = ok && add(out, cap, &at, "\"ent_cat\":\"diagnostic\",");
         ok = ok && add(out, cap, &at, "\"avty\":[{\"t\":\"~/status\"},{\"t\":\"~/controller\"}],\"avty_mode\":\"all\",");
     }
-    ok = ok && add(out, cap, &at, "\"dev\":{\"ids\":[\"%s\"],\"name\":\"Generator\",\"mf\":\"SmartGen\",\"mdl\":\"HSC941\"}}", h->node);
+    if (i == HA_USB || i >= HA_CMM)        /* the CMM366A device */
+        ok = ok && add(out, cap, &at, "\"dev\":{\"ids\":[\"%s_cmm\"],\"name\":\"CMM366A\",\"mf\":\"SmartGen\","
+                       "\"mdl\":\"CMM366A-WiFi\",\"sw\":\"%s\"}}", h->node, FW_VERSION);
+    else                                   /* the Generator device */
+        ok = ok && add(out, cap, &at, "\"dev\":{\"ids\":[\"%s\"],\"name\":\"Generator\",\"mf\":\"SmartGen\",\"mdl\":\"HSC941\"}}", h->node);
     return ok ? at : 0;
 }
 
@@ -139,6 +143,7 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs
         h->link_due = true;
         h->state_due = true;
         h->relay_due = true;
+        h->usb_due = true;
         h->cmm_due = true;
         h->clear_due = !p->on;             /* polling off: the controller's last values go */
         for (int i = 0; i < INPUTS; i++) { h->in_due[i] = true; h->in_cfg_due[i] = false; }   /* discovery sends the configs */
@@ -153,6 +158,15 @@ void ha_tick(ha_t *h, mqtt_t *m, const poll_t *p, const relay_t *r, const inputs
             h->relay_sent_on = r->on;
             h->relay_sent = true;
             h->relay_due = false;
+        }
+        return;
+    }
+    if (h->usb_due || !h->usb_sent || cs->usb_power != h->usb_sent_on) {   /* the USB power's, after the relay's */
+        const char *v = cs->usb_power ? "ON" : "OFF";
+        if (ha_topic(h, "usb", topic, sizeof topic) && mqtt_publish(m, topic, v, strlen(v), true)) {
+            h->usb_sent_on = cs->usb_power;
+            h->usb_sent = true;
+            h->usb_due = false;
         }
         return;
     }
@@ -235,7 +249,7 @@ void ha_progress(const ha_t *h, unsigned *sent, unsigned *total)
 {
     *sent = *total = 0;
     for (int i = 0; i < HA_ENTITIES; i++) {
-        bool on = (i < HA_LINK && h->poll_on) || i == HA_LINK || (i == HA_RELAY && h->relay_control) ||
+        bool on = (i < HA_LINK && h->poll_on) || i == HA_LINK || i == HA_USB || (i == HA_RELAY && h->relay_control) ||
                   ((i == HA_INPUT1 || i == HA_INPUT2) && h->in_use[i - HA_INPUT1] != INPUT_OFF) || i >= HA_CMM;
         if (!on) continue;
         (*total)++;

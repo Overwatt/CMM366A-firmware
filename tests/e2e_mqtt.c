@@ -5,7 +5,8 @@
  *   e2e_mqtt PORT SECS [USER PASSWORD] [relay]
  * It connects, runs SECS seconds (polling every 2 s), then turns MQTT off (the goodbye) and
  * waits for it to finish. Exit 0 if it ended cleanly.
- * With relay: relay_control on (it subscribes to the command topic and prints each command). */
+ * With relay: relay_control on (it subscribes to the relay's command topic and prints each
+ * command). It always subscribes to the USB power's command topic and prints each command. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -21,6 +22,7 @@
 #include "relay.h"
 #include "inputs.h"
 #include "cmm.h"
+#include "onoff.h"
 
 static int fd = -1;
 static bool opened;
@@ -106,9 +108,10 @@ int main(int argc, char **argv)
     ha_node_id(uid, node);
     ha_init(&h, node, "homeassistant");
     ha_topic(&h, "status", will, sizeof will);
-    char relay_cmd[MQTT_TOPIC_MAX] = "";
+    char relay_cmd[MQTT_TOPIC_MAX] = "", usb_cmd[MQTT_TOPIC_MAX];
     if (relay) { relay_control(&rl, true); ha_topic(&h, "relay/set", relay_cmd, sizeof relay_cmd); }
-    const char *const cmd[MQTT_CMDS] = {relay_cmd, ""}, *const none[MQTT_CMDS] = {"", ""};
+    ha_topic(&h, "usb/set", usb_cmd, sizeof usb_cmd);
+    const char *const cmd[MQTT_CMDS] = {relay_cmd, usb_cmd}, *const none[MQTT_CMDS] = {"", ""};
     static const mqtt_io_t io = {io_open, io_send, io_close, NULL};
     mqtt_init(&m, &io);
     poll_init(&p, fake_send, NULL);
@@ -142,6 +145,13 @@ int main(int argc, char **argv)
             int r = relay_command(&rl, c, cn, cr);
             printf("%6.1f s: relay command %.*s%s: %s; relay %s\n", (now - t0) / 1000.0, (int)cn, (const char *)c,
                    cr ? " (retained)" : "", relay_result_text(r), rl.on ? "on" : "off");
+            fflush(stdout);
+        }
+        if (mqtt_take_command(&m, 1, c, &cn, &cr)) {
+            bool on, ok = onoff_parse(c, cn, cr, &on);
+            if (ok) cs.usb_power = on;
+            printf("%6.1f s: USB power command %.*s%s: %s; USB power %s\n", (now - t0) / 1000.0, (int)cn,
+                   (const char *)c, cr ? " (retained)" : "", ok ? "done" : "ignored", cs.usb_power ? "on" : "off");
             fflush(stdout);
         }
         cs.uptime_s = (now - t0) / 1000;
