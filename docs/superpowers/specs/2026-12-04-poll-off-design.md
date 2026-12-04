@@ -75,7 +75,7 @@ typedef struct {
     bool     gw_known, gw_online;
 } cmm_state_t;
 
-void   cmm_settings(cmm_state_t *s, const cfg_t *c);   /* the settings fields, writers = count */
+void   cmm_settings(cmm_state_t *s, const cfg_t *c);   /* the settings; writers: a count */
 bool   cmm_same(const cmm_state_t *a, const cmm_state_t *b);   /* the slow fields equal */
 size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table order */
 ```
@@ -120,8 +120,9 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
 - **A CMM entity's config:** `<prefix>/sensor/<node>/cmm_<key>/config` (`binary_sensor` for
   `unsaved`), name from the table, `uniq_id` `<node>_cmm_<key>`, `stat_t` `~/cmm`, `val_tpl`
   `{{value_json.<key>}}`, unit and classes from the table, `ent_cat` `diagnostic`, enabled,
-  `exp_aft` 180, available on `~/status` alone, on the device
-  `{"ids":["<node>_cmm"],"name":"CMM366A","mf":"SmartGen","mdl":"CMM366A-WiFi","sw":"<FW_VERSION>"}`.
+  `exp_aft` 180, available on `~/status` alone, on the device `{"ids":["<node>_cmm"],
+  "name":"CMM366A","mf":"SmartGen","mdl":"CMM366A-WiFi","sw":"<FW_VERSION>"}` (one JSON
+  object; wrapped here).
   `exp_aft` turns them unavailable 3 minutes after the last state: what keeps them from showing
   frozen values after going back to older firmware, which still says `online`.
 - **The CMM's state:** `cmm366a/<node>/cmm`, retained, the JSON from `cmm_state_json`. Sent
