@@ -25,6 +25,7 @@ static cfg_t sample(void)
     c.relay_control = CFG_RELAY_ON;
     c.input1 = CFG_INPUT_CLOSED; c.input2 = CFG_INPUT_OPEN;
     c.poll = CFG_POLL_OFF;
+    c.usb_power = CFG_USB_ON;
     return c;
 }
 
@@ -42,7 +43,7 @@ static int same(const cfg_t *a, const cfg_t *b)
         !memcmp(a->mqtt_prefix, b->mqtt_prefix, sizeof a->mqtt_prefix) &&
         a->poll_s == b->poll_s && a->poll_unit == b->poll_unit && a->line == b->line &&
         a->relay_control == b->relay_control && a->input1 == b->input1 && a->input2 == b->input2 &&
-        a->poll == b->poll;
+        a->poll == b->poll && a->usb_power == b->usb_power;
 }
 
 static void test_defaults(void)
@@ -61,6 +62,7 @@ static void test_defaults(void)
     assert(c.relay_control == CFG_RELAY_OFF);
     assert(c.input1 == CFG_INPUT_OFF && c.input2 == CFG_INPUT_OFF);
     assert(c.poll == CFG_POLL_ON);
+    assert(c.usb_power == CFG_USB_OFF);
 }
 
 static void test_crc(void)
@@ -290,9 +292,10 @@ static void test_v1(void)
     assert(c.relay_control == CFG_RELAY_OFF);                /* ... and the relay not in use */
     assert(c.input1 == CFG_INPUT_OFF && c.input2 == CFG_INPUT_OFF);   /* ... nor the inputs */
     assert(c.poll == CFG_POLL_ON);                          /* ... and polling on */
-    /* the next save writes version 6 (payload 453 = 0x1C5), which reads back the same */
+    assert(c.usb_power == CFG_USB_OFF);                     /* ... and the USB port off */
+    /* the next save writes version 7 (payload 454 = 0x1C6), which reads back the same */
     cfg_encode(&c, 8, t);
-    assert(t[4] == 6 && t[5] == 0 && t[6] == 0xC5 && t[7] == 0x01);
+    assert(t[4] == 7 && t[5] == 0 && t[6] == 0xC6 && t[7] == 0x01);
     assert(cfg_decode(t, &d, &s2) && s2 == 8 && same(&c, &d));
     /* the newer save wins, whichever version */
     assert(cfg_pick(s, t, &d, &s2) == 1 && s2 == 8);
@@ -301,17 +304,21 @@ static void test_v1(void)
 
 static void test_versions(void)
 {
-    cfg_t c = sample(), d, e5, e4, e3, e2; uint32_t seq;
+    cfg_t c = sample(), d, e6, e5, e4, e3, e2; uint32_t seq;
     uint8_t s[CFG_SLOT_SIZE], t[CFG_SLOT_SIZE];
     cfg_encode(&c, 3, s);
-    assert(s[4] == 6 && s[5] == 0 && s[6] == 0xC5 && s[7] == 0x01);   /* version 6, payload 453 */
+    assert(s[4] == 7 && s[5] == 0 && s[6] == 0xC6 && s[7] == 0x01);   /* version 7, payload 454 */
     assert(cfg_decode(s, &d, &seq) && same(&c, &d) && d.line == CFG_LINE_RS232 && d.relay_control == CFG_RELAY_ON);
-    assert(d.input1 == CFG_INPUT_CLOSED && d.input2 == CFG_INPUT_OPEN && d.poll == CFG_POLL_OFF);
-    memcpy(t, s, sizeof t); reseal(t, 6, 453); assert(cfg_decode(t, &d, &seq));   /* reseal itself is right */
-    /* a version 5 slot (the inputs firmware): every field but poll, which reads as on */
-    e5 = c; e5.poll = CFG_POLL_ON;
+    assert(d.input1 == CFG_INPUT_CLOSED && d.input2 == CFG_INPUT_OPEN && d.poll == CFG_POLL_OFF && d.usb_power == CFG_USB_ON);
+    memcpy(t, s, sizeof t); reseal(t, 7, 454); assert(cfg_decode(t, &d, &seq));   /* reseal itself is right */
+    /* a version 6 slot (the polling-off firmware): every field but usb_power, which reads as off */
+    e6 = c; e6.usb_power = CFG_USB_OFF;
+    memcpy(t, s, sizeof t); reseal(t, 6, 453); assert(cfg_decode(t, &d, &seq) && same(&e6, &d));
+    /* a version 6 slot with more bytes: still version 6, so usb_power isn't read */
+    memcpy(t, s, sizeof t); reseal(t, 6, 454); assert(cfg_decode(t, &d, &seq) && same(&e6, &d));
+    /* a version 5 slot (the inputs firmware): poll reads as on too */
+    e5 = e6; e5.poll = CFG_POLL_ON;
     memcpy(t, s, sizeof t); reseal(t, 5, 452); assert(cfg_decode(t, &d, &seq) && same(&e5, &d));
-    /* a version 5 slot with more bytes: still version 5, so poll isn't read */
     memcpy(t, s, sizeof t); reseal(t, 5, 453); assert(cfg_decode(t, &d, &seq) && same(&e5, &d));
     /* a version 4 slot (the relay firmware): the inputs read as off too */
     e4 = e5; e4.input1 = CFG_INPUT_OFF; e4.input2 = CFG_INPUT_OFF;
@@ -324,37 +331,43 @@ static void test_versions(void)
     /* a version 2 slot (project 2): line reads as rs485 too */
     e2 = e3; e2.line = CFG_LINE_RS485;
     memcpy(t, s, sizeof t); reseal(t, 2, 448); assert(cfg_decode(t, &d, &seq) && same(&e2, &d));
-    /* a later version: more bytes after poll, read for the fields this firmware knows */
-    memcpy(t, s, sizeof t); memset(t + 12 + 453, 0x5A, 40); reseal(t, 7, 453 + 40);
+    /* a later version ("version 8"): more bytes after usb_power, read for the fields this firmware knows */
+    memcpy(t, s, sizeof t); memset(t + 12 + 454, 0x5A, 40); reseal(t, 8, 454 + 40);
     assert(cfg_decode(t, &d, &seq) && same(&c, &d));
     memcpy(t, s, sizeof t); reseal(t, 9, CFG_SLOT_SIZE - 16);                     /* the longest that fits */
     assert(cfg_decode(t, &d, &seq) && same(&c, &d));
     /* one byte longer: its CRC would lie past the end of the slot */
     memcpy(t, s, sizeof t); t[6] = (uint8_t)(CFG_SLOT_SIZE - 15); t[7] = (uint8_t)((CFG_SLOT_SIZE - 15) >> 8);
     assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); reseal(t, 7, 453); assert(!cfg_decode(t, &d, &seq));  /* v7 without usb_power */
+    memcpy(t, s, sizeof t); reseal(t, 8, 453); assert(!cfg_decode(t, &d, &seq));  /* later, but short */
     memcpy(t, s, sizeof t); reseal(t, 6, 452); assert(!cfg_decode(t, &d, &seq));  /* v6 without poll */
-    memcpy(t, s, sizeof t); reseal(t, 7, 452); assert(!cfg_decode(t, &d, &seq));  /* later, but short */
     memcpy(t, s, sizeof t); reseal(t, 5, 451); assert(!cfg_decode(t, &d, &seq));  /* v5 without input2 */
     memcpy(t, s, sizeof t); reseal(t, 4, 449); assert(!cfg_decode(t, &d, &seq));  /* v4 without relay_control */
     memcpy(t, s, sizeof t); reseal(t, 3, 448); assert(!cfg_decode(t, &d, &seq));  /* v3 without line */
     memcpy(t, s, sizeof t); reseal(t, 1, 448); assert(!cfg_decode(t, &d, &seq));  /* v1 with v2's length */
     memcpy(t, s, sizeof t); reseal(t, 2, 449); assert(!cfg_decode(t, &d, &seq));  /* v2 with v3's length */
     memcpy(t, s, sizeof t); reseal(t, 2, 215); assert(!cfg_decode(t, &d, &seq));  /* v2 with v1's length */
-    memcpy(t, s, sizeof t); reseal(t, 0, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); reseal(t, 0, 454); assert(!cfg_decode(t, &d, &seq));
     /* line is at offset 12 + 448: 2 is no port */
-    memcpy(t, s, sizeof t); t[12 + 448] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 448] = 2; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
     /* relay_control at offset 12 + 449: 2 is neither off nor on */
-    memcpy(t, s, sizeof t); t[12 + 449] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 449] = 2; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
     /* input1 and input2 at offsets 12 + 450 and 12 + 451: 3 is no use, 2 (open) is */
-    memcpy(t, s, sizeof t); t[12 + 450] = 3; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
-    memcpy(t, s, sizeof t); t[12 + 451] = 3; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
-    memcpy(t, s, sizeof t); t[12 + 450] = 2; reseal(t, 6, 453);
+    memcpy(t, s, sizeof t); t[12 + 450] = 3; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 451] = 3; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 450] = 2; reseal(t, 7, 454);
     assert(cfg_decode(t, &d, &seq) && d.input1 == CFG_INPUT_OPEN && d.input2 == CFG_INPUT_OPEN);
     /* poll at offset 12 + 452: 2 is neither off nor on, 1 is on */
     assert(s[12 + 452] == CFG_POLL_OFF);
-    memcpy(t, s, sizeof t); t[12 + 452] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
-    memcpy(t, s, sizeof t); t[12 + 452] = 1; reseal(t, 6, 453);
+    memcpy(t, s, sizeof t); t[12 + 452] = 2; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 452] = 1; reseal(t, 7, 454);
     assert(cfg_decode(t, &d, &seq) && d.poll == CFG_POLL_ON);
+    /* usb_power at offset 12 + 453: 2 is neither off nor on, 0 is off */
+    assert(s[12 + 453] == CFG_USB_ON);
+    memcpy(t, s, sizeof t); t[12 + 453] = 2; reseal(t, 7, 454); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 453] = 0; reseal(t, 7, 454);
+    assert(cfg_decode(t, &d, &seq) && d.usb_power == CFG_USB_OFF);
 }
 
 static void test_mqtt_set(void)
@@ -486,6 +499,24 @@ static void test_poll(void)
     c.poll = CFG_POLL_ON; assert(cfg_valid(&c));
 }
 
+static void test_usb_power(void)
+{
+    cfg_t c; cfg_defaults(&c);
+    char e[64]; struct cap k;
+    assert(c.usb_power == CFG_USB_OFF);
+    assert(cfg_set(&c, "usb_power", "on", e, sizeof e) && c.usb_power == CFG_USB_ON);
+    cfg_t before = c;
+    assert(!cfg_set(&c, "usb_power", "ON", e, sizeof e) && !strcmp(e, "usb_power: on or off") && same(&c, &before));
+    assert(!cfg_set(&c, "usb_power", "", e, sizeof e) && !cfg_set(&c, "usb_power", "1", e, sizeof e) && same(&c, &before));
+    k.all[0] = 0; cfg_show(&c, grab, &k);
+    assert(strstr(k.all, "input2 off\nusb_power on\nmbtcp_port 502\n"));   /* right after input2 */
+    assert(cfg_set(&c, "usb_power", "off", e, sizeof e) && c.usb_power == CFG_USB_OFF);
+    k.all[0] = 0; cfg_show(&c, grab, &k);
+    assert(strstr(k.all, "usb_power off\n"));
+    c.usb_power = 2; assert(!cfg_valid(&c));
+    c.usb_power = CFG_USB_ON; assert(cfg_valid(&c));
+}
+
 static void test_mqtt_show(void)
 {
     cfg_t c = sample(); struct cap k; k.all[0] = 0;
@@ -504,6 +535,7 @@ int main(void)
     test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick(); test_save_slot();
     test_set(); test_no_stale_tail(); test_valid(); test_show();
     test_v1(); test_versions(); test_mqtt_set(); test_mqtt_show(); test_line(); test_relay_control(); test_inputs(); test_poll();
+    test_usb_power();
     puts("OK");
     return 0;
 }
