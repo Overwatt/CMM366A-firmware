@@ -42,7 +42,7 @@ static poll_t pl;                     /* the two reads (poll.c builds them) */
 static ha_t ha;                       /* Home Assistant discovery and state */
 static char node[HA_NODE_MAX];        /* cmm366a_xxxxxx, from the chip's unique ID */
 static relay_t rl;                    /* the relay's rules (relay.c): control off, off, at start */
-static cmm_state_t cs;                /* the CMM's own state for Home Assistant (cmm.c): zero until Task 4 fills it */
+static cmm_state_t cs;                /* the CMM's own state for Home Assistant (cmm.c), filled every pass */
 static inputs_t inp;                  /* the inputs (inputs.c): use from the settings, the pins every pass */
 
 /* The relay (PC0). relay.c holds the rules; these three are the only code that drives the pin
@@ -77,7 +77,27 @@ static void inputs_read(void) {
     inputs_sample(&inp, c, board_ms());
 }
 
-/* MQTT and polling from the settings. Polling runs only while a broker is set (the spec). A new
+/* The CMM's own state for ha: the live counts, the settings and the gateway's view of the
+ * controller. Every pass, before ha_tick: a few copies. */
+static void cmm_fill(const net_status_t *ns) {
+    mb_stats_t g;
+    uint8_t ncl;
+    gateway_stats(&g, &ncl);
+    cs.rssi = ns->rssi;
+    cs.uptime_s = board_ms() / 1000;
+    cs.restart = board_reset_cause();
+    cs.clients = ncl;
+    cs.requests = g.requests;
+    cs.replies = g.replies;
+    cs.exceptions = g.exceptions;
+    cs.timeouts = g.timeouts;
+    cmm_settings(&cs, &cfg);
+    cs.unsaved = dirty;
+    gateway_link(board_ms(), &cs.gw_known, &cs.gw_online);
+}
+
+/* MQTT and polling from the settings.
+ * Polling runs only while a broker is set and poll is on (the spec). A new
  * prefix or a relay_control change starts discovery afresh (mqtt reconnects, as its
  * subscriptions changed). */
 static void mqtt_apply(void) {
@@ -87,7 +107,7 @@ static void mqtt_apply(void) {
     snprintf(sub, sizeof sub, "%s/status", cfg.mqtt_prefix);
     if (cfg.relay_control == CFG_RELAY_ON) ha_topic(&ha, "relay/set", cmd, sizeof cmd);   /* subscribed only while on */
     mqtt_configure(&mq, cfg.mqtt_host, cfg.mqtt_port, cfg.mqtt_user, cfg.mqtt_pass, node, will, sub, cmd, board_ms());
-    poll_configure(&pl, cfg.mqtt_host[0] != 0, cfg.poll_unit, cfg.poll_s);
+    poll_configure(&pl, cfg.mqtt_host[0] != 0 && cfg.poll == CFG_POLL_ON, cfg.poll_unit, cfg.poll_s);
 }
 
 /* The settings in effect, applied live: the relay (relay_control), the inputs, the gateway (write
@@ -212,6 +232,14 @@ static void mqtt_line(void) {
         snprintf(what, sizeof what, "connected, discovery %u/%u", sent, total);
     }
     else snprintf(what, sizeof what, "%s", mqtt_state_text(s.state));
+    if (cfg.poll == CFG_POLL_OFF) {          /* the link from the gateway's traffic; no poll counts */
+        bool known, online;
+        gateway_link(board_ms(), &known, &online);
+        console_printf("mqtt: %s; published %lu, connects %lu; polling off; controller %s\r\n", what,
+                       (unsigned long)s.published, (unsigned long)s.connects,
+                       !known ? "not heard in the last 5 minutes" : online ? "online (from the gateway)" : "offline (3 timeouts in a row)");
+        return;
+    }
     const char *ctl = pl.have && pl.online ? "online" : pl.fails >= POLL_OFFLINE_AFTER ? "offline (no answer)" : "not yet polled";
     char good[24] = "never";
     if (pl.have) snprintf(good, sizeof good, "%lu s ago", (unsigned long)((now - pl.t_good) / 1000));
@@ -581,9 +609,10 @@ int main(void) {
         poll_tick(&pl, board_ms());
         inputs_read();                     /* ha then sends a debounced change */
         relay_mqtt();                      /* a command from MQTT; ha then sends the new state */
-        ha_tick(&ha, &mq, &pl, &rl, &inp, &cs, board_ms());  /* at most one message, sent by mqtt_poll */
         net_status_t ns;
         net_status(&net, &ns);
+        cmm_fill(&ns);
+        ha_tick(&ha, &mq, &pl, &rl, &inp, &cs, board_ms());  /* at most one message, sent by mqtt_poll */
         mqtt_poll(&mq, board_ms(), ns.state == NET_UP);
         web_poll(board_ms());
         leds(board_ms());

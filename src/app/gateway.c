@@ -14,6 +14,8 @@ static uint8_t line_format, line_which;
 static struct { bool used; uint16_t rport; uint32_t ip; bool may_write; } cl[MB_CLIENTS];
 static uint32_t seen_timeouts, seen_replies;
 static uint8_t timeouts_in_a_row;
+static uint32_t t_heard;               /* the last reply or timeout seen */
+static bool heard;                     /* t_heard is set */
 
 static bool may_write(uint32_t ip) {
     return gw_cfg->writers.n > 0 && acl_role(&gw_cfg->writers, ip) == ACL_WRITE;
@@ -63,6 +65,7 @@ void gateway_init(net_t *net, const cfg_t *cfg) {
     memset(cl, 0, sizeof cl);
     seen_timeouts = seen_replies = 0;
     timeouts_in_a_row = 0;
+    heard = false;
 }
 
 static int find(uint16_t rport) {
@@ -101,11 +104,12 @@ void gateway_poll(uint32_t now_ms) {
     size_t n;
     while ((n = line_read(buf, sizeof buf)) > 0) modbus_from_line(&mb, buf, n);
     modbus_poll(&mb, now_ms, line_quiet_us(), line_tx_idle());
-    if (mb.s.replies != seen_replies) { seen_replies = mb.s.replies; timeouts_in_a_row = 0; }
+    if (mb.s.replies != seen_replies) { seen_replies = mb.s.replies; timeouts_in_a_row = 0; heard = true; t_heard = now_ms; }
     if (mb.s.timeouts != seen_timeouts) {
         uint32_t t = timeouts_in_a_row + (mb.s.timeouts - seen_timeouts);
         timeouts_in_a_row = (uint8_t)(t > 3 ? 3 : t);
         seen_timeouts = mb.s.timeouts;
+        heard = true; t_heard = now_ms;
     }
 }
 
@@ -134,6 +138,12 @@ bool gateway_client(int i, uint32_t *ip, bool *w) {
 }
 
 bool gateway_alarm(void) { return timeouts_in_a_row >= 3; }
+
+void gateway_link(uint32_t now_ms, bool *known, bool *online) {
+    bool alarm = gateway_alarm();
+    *known = heard && now_ms - t_heard < GATEWAY_QUIET_MS && (mb.s.replies > 0 || alarm);
+    *online = *known && !alarm;
+}
 
 bool gateway_local(uint8_t unit, const uint8_t *pdu, uint16_t len, uint32_t tag) {
     return modbus_local(&mb, unit, pdu, len, 0, tag);        /* 0: the line timeout */

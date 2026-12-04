@@ -22,6 +22,12 @@ void gateway_stats(mb_stats_t *s, uint8_t *clients);
 /* Client i (0 .. MB_CLIENTS-1): false if the slot is free. */
 bool gateway_client(int i, uint32_t *ip, bool *may_write);
 bool gateway_alarm(void);                                  /* the last 3 requests timed out */
+#define GATEWAY_QUIET_MS 300000u   /* no reply and no timeout this long: the link isn't known */
+/* The controller link as the gateway's traffic shows it (any client's requests, and poll's):
+ * known while the controller has replied or the alarm is on, and a reply or a timeout came in
+ * the last GATEWAY_QUIET_MS (nobody asking for that long: not known); online while known and
+ * the alarm is off. */
+void gateway_link(uint32_t now_ms, bool *known, bool *online);
 /* A request of the CMM's own (poll's reads): queued behind the clients' with the line timeout;
  * false if the queue is full or unit isn't 1-247. Its reply (status 0, the PDU) or failure
  * (status -1) goes to the handler with tag, from inside gateway_poll. */
