@@ -24,6 +24,7 @@ static cfg_t sample(void)
     c.line = CFG_LINE_RS232;
     c.relay_control = CFG_RELAY_ON;
     c.input1 = CFG_INPUT_CLOSED; c.input2 = CFG_INPUT_OPEN;
+    c.poll = CFG_POLL_OFF;
     return c;
 }
 
@@ -40,7 +41,8 @@ static int same(const cfg_t *a, const cfg_t *b)
         !memcmp(a->mqtt_pass, b->mqtt_pass, sizeof a->mqtt_pass) &&
         !memcmp(a->mqtt_prefix, b->mqtt_prefix, sizeof a->mqtt_prefix) &&
         a->poll_s == b->poll_s && a->poll_unit == b->poll_unit && a->line == b->line &&
-        a->relay_control == b->relay_control && a->input1 == b->input1 && a->input2 == b->input2;
+        a->relay_control == b->relay_control && a->input1 == b->input1 && a->input2 == b->input2 &&
+        a->poll == b->poll;
 }
 
 static void test_defaults(void)
@@ -58,6 +60,7 @@ static void test_defaults(void)
     assert(c.line == CFG_LINE_RS485);
     assert(c.relay_control == CFG_RELAY_OFF);
     assert(c.input1 == CFG_INPUT_OFF && c.input2 == CFG_INPUT_OFF);
+    assert(c.poll == CFG_POLL_ON);
 }
 
 static void test_crc(void)
@@ -286,9 +289,10 @@ static void test_v1(void)
     assert(c.line == CFG_LINE_RS485);                        /* a version 1 slot: RS485 */
     assert(c.relay_control == CFG_RELAY_OFF);                /* ... and the relay not in use */
     assert(c.input1 == CFG_INPUT_OFF && c.input2 == CFG_INPUT_OFF);   /* ... nor the inputs */
-    /* the next save writes version 5 (payload 452 = 0x1C4), which reads back the same */
+    assert(c.poll == CFG_POLL_ON);                          /* ... and polling on */
+    /* the next save writes version 6 (payload 453 = 0x1C5), which reads back the same */
     cfg_encode(&c, 8, t);
-    assert(t[4] == 5 && t[5] == 0 && t[6] == 0xC4 && t[7] == 0x01);
+    assert(t[4] == 6 && t[5] == 0 && t[6] == 0xC5 && t[7] == 0x01);
     assert(cfg_decode(t, &d, &s2) && s2 == 8 && same(&c, &d));
     /* the newer save wins, whichever version */
     assert(cfg_pick(s, t, &d, &s2) == 1 && s2 == 8);
@@ -297,17 +301,21 @@ static void test_v1(void)
 
 static void test_versions(void)
 {
-    cfg_t c = sample(), d, e4, e3, e2; uint32_t seq;
+    cfg_t c = sample(), d, e5, e4, e3, e2; uint32_t seq;
     uint8_t s[CFG_SLOT_SIZE], t[CFG_SLOT_SIZE];
     cfg_encode(&c, 3, s);
-    assert(s[4] == 5 && s[5] == 0 && s[6] == 0xC4 && s[7] == 0x01);   /* version 5, payload 452 */
+    assert(s[4] == 6 && s[5] == 0 && s[6] == 0xC5 && s[7] == 0x01);   /* version 6, payload 453 */
     assert(cfg_decode(s, &d, &seq) && same(&c, &d) && d.line == CFG_LINE_RS232 && d.relay_control == CFG_RELAY_ON);
-    assert(d.input1 == CFG_INPUT_CLOSED && d.input2 == CFG_INPUT_OPEN);
-    memcpy(t, s, sizeof t); reseal(t, 5, 452); assert(cfg_decode(t, &d, &seq));   /* reseal itself is right */
-    /* a version 4 slot (the relay firmware): every field but the inputs, which read as off */
-    e4 = c; e4.input1 = CFG_INPUT_OFF; e4.input2 = CFG_INPUT_OFF;
+    assert(d.input1 == CFG_INPUT_CLOSED && d.input2 == CFG_INPUT_OPEN && d.poll == CFG_POLL_OFF);
+    memcpy(t, s, sizeof t); reseal(t, 6, 453); assert(cfg_decode(t, &d, &seq));   /* reseal itself is right */
+    /* a version 5 slot (the inputs firmware): every field but poll, which reads as on */
+    e5 = c; e5.poll = CFG_POLL_ON;
+    memcpy(t, s, sizeof t); reseal(t, 5, 452); assert(cfg_decode(t, &d, &seq) && same(&e5, &d));
+    /* a version 5 slot with more bytes: still version 5, so poll isn't read */
+    memcpy(t, s, sizeof t); reseal(t, 5, 453); assert(cfg_decode(t, &d, &seq) && same(&e5, &d));
+    /* a version 4 slot (the relay firmware): the inputs read as off too */
+    e4 = e5; e4.input1 = CFG_INPUT_OFF; e4.input2 = CFG_INPUT_OFF;
     memcpy(t, s, sizeof t); reseal(t, 4, 450); assert(cfg_decode(t, &d, &seq) && same(&e4, &d));
-    /* a version 4 slot with more bytes: still version 4, so the inputs aren't read */
     memcpy(t, s, sizeof t); reseal(t, 4, 452); assert(cfg_decode(t, &d, &seq) && same(&e4, &d));
     /* a version 3 slot (the RS232 firmware): relay_control reads as off too */
     e3 = e4; e3.relay_control = CFG_RELAY_OFF;
@@ -316,31 +324,37 @@ static void test_versions(void)
     /* a version 2 slot (project 2): line reads as rs485 too */
     e2 = e3; e2.line = CFG_LINE_RS485;
     memcpy(t, s, sizeof t); reseal(t, 2, 448); assert(cfg_decode(t, &d, &seq) && same(&e2, &d));
-    /* a later version: more bytes after the inputs, read for the fields this firmware knows */
-    memcpy(t, s, sizeof t); memset(t + 12 + 452, 0x5A, 40); reseal(t, 6, 452 + 40);
+    /* a later version: more bytes after poll, read for the fields this firmware knows */
+    memcpy(t, s, sizeof t); memset(t + 12 + 453, 0x5A, 40); reseal(t, 7, 453 + 40);
     assert(cfg_decode(t, &d, &seq) && same(&c, &d));
     memcpy(t, s, sizeof t); reseal(t, 9, CFG_SLOT_SIZE - 16);                     /* the longest that fits */
     assert(cfg_decode(t, &d, &seq) && same(&c, &d));
     /* one byte longer: its CRC would lie past the end of the slot */
     memcpy(t, s, sizeof t); t[6] = (uint8_t)(CFG_SLOT_SIZE - 15); t[7] = (uint8_t)((CFG_SLOT_SIZE - 15) >> 8);
     assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); reseal(t, 6, 452); assert(!cfg_decode(t, &d, &seq));  /* v6 without poll */
+    memcpy(t, s, sizeof t); reseal(t, 7, 452); assert(!cfg_decode(t, &d, &seq));  /* later, but short */
     memcpy(t, s, sizeof t); reseal(t, 5, 451); assert(!cfg_decode(t, &d, &seq));  /* v5 without input2 */
-    memcpy(t, s, sizeof t); reseal(t, 6, 451); assert(!cfg_decode(t, &d, &seq));  /* later, but short */
     memcpy(t, s, sizeof t); reseal(t, 4, 449); assert(!cfg_decode(t, &d, &seq));  /* v4 without relay_control */
     memcpy(t, s, sizeof t); reseal(t, 3, 448); assert(!cfg_decode(t, &d, &seq));  /* v3 without line */
     memcpy(t, s, sizeof t); reseal(t, 1, 448); assert(!cfg_decode(t, &d, &seq));  /* v1 with v2's length */
     memcpy(t, s, sizeof t); reseal(t, 2, 449); assert(!cfg_decode(t, &d, &seq));  /* v2 with v3's length */
     memcpy(t, s, sizeof t); reseal(t, 2, 215); assert(!cfg_decode(t, &d, &seq));  /* v2 with v1's length */
-    memcpy(t, s, sizeof t); reseal(t, 0, 452); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); reseal(t, 0, 453); assert(!cfg_decode(t, &d, &seq));
     /* line is at offset 12 + 448: 2 is no port */
-    memcpy(t, s, sizeof t); t[12 + 448] = 2; reseal(t, 5, 452); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 448] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
     /* relay_control at offset 12 + 449: 2 is neither off nor on */
-    memcpy(t, s, sizeof t); t[12 + 449] = 2; reseal(t, 5, 452); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 449] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
     /* input1 and input2 at offsets 12 + 450 and 12 + 451: 3 is no use, 2 (open) is */
-    memcpy(t, s, sizeof t); t[12 + 450] = 3; reseal(t, 5, 452); assert(!cfg_decode(t, &d, &seq));
-    memcpy(t, s, sizeof t); t[12 + 451] = 3; reseal(t, 5, 452); assert(!cfg_decode(t, &d, &seq));
-    memcpy(t, s, sizeof t); t[12 + 450] = 2; reseal(t, 5, 452);
+    memcpy(t, s, sizeof t); t[12 + 450] = 3; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 451] = 3; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 450] = 2; reseal(t, 6, 453);
     assert(cfg_decode(t, &d, &seq) && d.input1 == CFG_INPUT_OPEN && d.input2 == CFG_INPUT_OPEN);
+    /* poll at offset 12 + 452: 2 is neither off nor on, 1 is on */
+    assert(s[12 + 452] == CFG_POLL_OFF);
+    memcpy(t, s, sizeof t); t[12 + 452] = 2; reseal(t, 6, 453); assert(!cfg_decode(t, &d, &seq));
+    memcpy(t, s, sizeof t); t[12 + 452] = 1; reseal(t, 6, 453);
+    assert(cfg_decode(t, &d, &seq) && d.poll == CFG_POLL_ON);
 }
 
 static void test_mqtt_set(void)
@@ -454,6 +468,24 @@ static void test_inputs(void)
     c.input2 = CFG_INPUT_CLOSED; assert(cfg_valid(&c));
 }
 
+static void test_poll(void)
+{
+    cfg_t c; cfg_defaults(&c);
+    char e[64];
+    assert(c.poll == CFG_POLL_ON);
+    assert(cfg_set(&c, "poll", "off", e, sizeof e) && c.poll == CFG_POLL_OFF);
+    assert(cfg_set(&c, "poll", "on", e, sizeof e) && c.poll == CFG_POLL_ON);
+    cfg_t before = c;
+    assert(!cfg_set(&c, "poll", "0", e, sizeof e) && !strcmp(e, "poll: on or off") && same(&c, &before));
+    assert(!cfg_set(&c, "poll", "OFF", e, sizeof e) && !cfg_set(&c, "poll", "", e, sizeof e) && same(&c, &before));
+    struct cap k; k.all[0] = 0;
+    assert(cfg_set(&c, "poll", "off", e, sizeof e));
+    cfg_show(&c, grab, &k);
+    assert(strstr(k.all, "mqtt_prefix homeassistant\npoll off\npoll_s 5\n"));   /* after the prefix, before poll_s */
+    c.poll = 2; assert(!cfg_valid(&c));
+    c.poll = CFG_POLL_ON; assert(cfg_valid(&c));
+}
+
 static void test_mqtt_show(void)
 {
     cfg_t c = sample(); struct cap k; k.all[0] = 0;
@@ -471,7 +503,7 @@ int main(void)
 {
     test_defaults(); test_crc(); test_roundtrip(); test_flip(); test_pick(); test_save_slot();
     test_set(); test_no_stale_tail(); test_valid(); test_show();
-    test_v1(); test_versions(); test_mqtt_set(); test_mqtt_show(); test_line(); test_relay_control(); test_inputs();
+    test_v1(); test_versions(); test_mqtt_set(); test_mqtt_show(); test_line(); test_relay_control(); test_inputs(); test_poll();
     puts("OK");
     return 0;
 }
