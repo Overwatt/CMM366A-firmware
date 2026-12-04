@@ -17,7 +17,7 @@
 #include "wipe.h"
 
 #define REPLY_MAX   1600         /* the longest reply but the page: /api/status, at most about
-                                    1400 bytes with the MQTT, relay and inputs blocks (net.h's
+                                    1400 bytes with the MQTT, relay, USB and inputs blocks (net.h's
                                     NET_BROKER_KEEP leaves room for one) */
 #define IDLE_MS     10000        /* a request not complete by then is dropped */
 /* Send-queue room the page leaves for Modbus replies (net.h's NET_RESERVE). Without it the page
@@ -149,6 +149,7 @@ static void status_json(void *ctx, char *out, size_t cap) {
     }
     at = put(out, cap, at, "],\"relay\":{\"control\":%s,\"on\":%s}", w_relay->control ? "true" : "false",
              w_relay->on ? "true" : "false");
+    at = put(out, cap, at, ",\"usb\":{\"on\":%s}", w_cfg->usb_power == CFG_USB_ON ? "true" : "false");
     at = put(out, cap, at, ",\"inputs\":[");
     for (int i = 0; i < INPUTS; i++)
         at = put(out, cap, at, "%s{\"use\":\"%s\",\"closed\":%s,\"active\":%s}", i ? "," : "",
@@ -181,9 +182,10 @@ static void settings_json(void *ctx, char *out, size_t cap) {
     at = put_str(out, cap, at, w_cfg->mqtt_user);
     at = put(out, cap, at, ",\"mqtt_pass_set\":%s,\"mqtt_prefix\":", w_cfg->mqtt_pass[0] ? "true" : "false");
     at = put_str(out, cap, at, w_cfg->mqtt_prefix);
-    put(out, cap, at, ",\"poll\":\"%s\",\"poll_s\":%u,\"poll_unit\":%u,\"relay_control\":\"%s\",\"input1\":\"%s\",\"input2\":\"%s\"}",
+    put(out, cap, at, ",\"poll\":\"%s\",\"poll_s\":%u,\"poll_unit\":%u,\"relay_control\":\"%s\",\"input1\":\"%s\",\"input2\":\"%s\","
+        "\"usb_power\":\"%s\"}",
         w_cfg->poll == CFG_POLL_ON ? "on" : "off", w_cfg->poll_s, w_cfg->poll_unit, w_cfg->relay_control == CFG_RELAY_ON ? "on" : "off",
-        inputs_use_text(w_cfg->input1), inputs_use_text(w_cfg->input2));
+        inputs_use_text(w_cfg->input1), inputs_use_text(w_cfg->input2), w_cfg->usb_power == CFG_USB_ON ? "on" : "off");
 }
 
 static int fail(char *out, size_t cap, int code, const char *msg) {
@@ -226,7 +228,7 @@ static int post_settings(void *ctx, const http_req_t *r, char *out, size_t cap) 
     if (c) return c;
     static const char *const names[] = {"writers", "line", "rs485_baud", "rs485_format", "rs485_timeout_ms", "rs485_turn_ms",
                                         "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_pass", "mqtt_prefix", "poll", "poll_s",
-                                        "poll_unit", "relay_control", "input1", "input2"};
+                                        "poll_unit", "relay_control", "input1", "input2", "usb_power"};
     static cfg_t t;                                     /* static: cfg_t is large for the stack */
     t = *w_cfg;
     bool any = false;

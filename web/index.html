@@ -133,16 +133,21 @@ code{font:.875em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
   <p class="hint">While a broker is set, the gateway reads the controller (two reads, nothing else) and publishes what it reads, with Home Assistant discovery. With "Read the controller" at No, it sends no reads of its own: Home Assistant gets the CMM366A device (health, counters, settings) and a controller link judged from other clients' requests. Nothing from MQTT reaches the controller. MQTT is not encrypted here: use a broker on a network you trust.</p></section>
- <section id="s-relay" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Relay</h2><p class="say" id="rl-say"></p></div>
+ <section id="s-relay" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Relay and USB power</h2><p class="say" id="rl-say"></p></div>
   <dl class="facts" id="rl-facts"></dl>
   <form id="f-relay" data-post="relay" hidden><h3>Switch</h3>
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary" name="state" value="on">Switch on</button><button name="state" value="off">Switch off</button><p class="msg" role="status"></p></div></form>
-  <h3>Relay control</h3><form id="f-relayc" data-post="settings">
-   <div class="grid-f"><label>Relay control<select name="relay_control"><option value="off">Off: never driven</option><option value="on">On: switched here, in Home Assistant and over USB</option></select></label></div>
+  <form id="f-usb" data-post="settings"><h3>USB power</h3>
+   <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
+   <div class="acts"><button class="primary" name="usb_power" value="on">Switch on</button><button name="usb_power" value="off">Switch off</button><p class="msg" role="status"></p></div></form>
+  <h3>Settings</h3><form id="f-relayc" data-post="settings">
+   <div class="grid-f"><label>Relay control<select name="relay_control"><option value="off">Off: never driven</option><option value="on">On: switched here, in Home Assistant and over USB</option></select></label>
+    <label>USB power<select name="usb_power"><option value="off">Off</option><option value="on">On, also after a restart</option></select></label></div>
    <div class="grid-f"><label>Web password<input name="password" type="password" autocomplete="current-password" required></label></div>
    <div class="acts"><button class="primary">Save</button><p class="msg" role="status"></p></div></form>
-  <p class="hint">Terminals 5 NO, 6 COM, 7 NC, rated 1 A at 30 V DC: switch a contactor's coil or a charger's enable input, not mains. The relay is off after every start and during a firmware update; wire a charger through NC to keep it charging then.</p></section>
+  <p class="hint">Terminals 5 NO, 6 COM, 7 NC, rated 1 A at 30 V DC: switch a contactor's coil or a charger's enable input, not mains. The relay is off after every start and during a firmware update; wire a charger through NC to keep it charging then.</p>
+  <p class="hint">The type-A USB port gives 5 V to a small device: about 500 mA at most until it is measured. Switch on and Switch off save the setting, so the port comes back as it was after a restart. Home Assistant shows it as "USB power" on the CMM366A device.</p></section>
  <section id="s-inputs" hidden><div class="top"><a class="back" href="#list">All stations</a><h2>Inputs</h2><p class="say" id="in-say"></p></div>
   <dl class="facts" id="in-facts"></dl>
   <h3>Use</h3><form id="f-inputs" data-post="settings">
@@ -199,7 +204,7 @@ function facts(id,rows){$(id).replaceChildren(...rows.map(([t,v,sub])=>el("div",
 /* ---- state ---- */
 let st=null,cfg=null,lastOk=0,fails=0,pwMem="";
 const ORDER=[["Gateway",["modbus","rs485","wifi","mqtt","relay","inputs"]],["Settings",["writers","password","firmware"]]];
-const NAMES={modbus:"Modbus TCP",rs485:"Controller line",wifi:"WiFi",mqtt:"MQTT",relay:"Relay",inputs:"Inputs",writers:"Write access",password:"Password",firmware:"Firmware"};
+const NAMES={modbus:"Modbus TCP",rs485:"Controller line",wifi:"WiFi",mqtt:"MQTT",relay:"Relay and USB",inputs:"Inputs",writers:"Write access",password:"Password",firmware:"Firmware"};
 const WIFI={up:"connected",joining:"joining",starting:"starting",restarting:"restarting",off:"off",unset:"no network set"};
 const line=()=>cfg?cfg.rs485_baud+" "+cfg.rs485_format:"";
 const port=()=>((st&&st.gw&&st.gw.line)||(cfg&&cfg.line)||"rs485").toUpperCase();
@@ -211,7 +216,7 @@ function stations(){
   rs485:st.alarm?["bad","not responding"]:g.requests?["ok",port()+" "+line()]:["idle",cfg?port()+" "+line():"quiet"],
   wifi:w.state==="up"?["ok",w.rssi?w.rssi+" dBm":"connected"]:w.state==="off"||w.state==="unset"?["idle",WIFI[w.state]]:["warn",WIFI[w.state]||w.state],
   mqtt:!q.on?["idle","off"]:q.up?["ok",q.discovery<q.entities?"discovery "+q.discovery+"/"+q.entities:"connected"]:[q.why?"warn":"idle",q.why||q.state],
-  relay:!st.relay||!st.relay.control?["idle","not in use"]:st.relay.on?["ok","on"]:["idle","off"],
+  relay:(()=>{const r=st.relay||{},u=!!(st.usb&&st.usb.on),t=!r.control?"not in use":r.on?"on":"off";return [r.on||u?"ok":"idle",u?t+", USB on":t]})(),
   inputs:(()=>{const u=(st.inputs||[]).map((x,i)=>x.use==="off"?null:(i+1)+" "+(x.active?"active":"inactive")).filter(Boolean);return u.length?["ok",u.join(", ")]:["idle","not in use"]})(),
   writers:nw?["ok",plural(nw,"entry","entries")]:["idle","nobody"],
   password:st.pw?["ok","set"]:["warn","not set"],
@@ -276,8 +281,11 @@ function draw(){
  $("nopw").hidden=!!st.pw;
  /* Relay */
  const rly=st.relay||{};
- $("rl-say").textContent=!rly.control?"Not in use: the relay is never driven while relay control is off.":"The relay is "+(rly.on?"on":"off")+". It is off after every start.";
- facts("rl-facts",[["State",!rly.control?"not in use":rly.on?"on":"off",rly.control?(rly.on?"NO closed":"NC closed"):null],["Control",rly.control?"on":"off"],["Terminals","5 NO, 6 COM, 7 NC","1 A at 30 V DC"]]);
+ const usb=st.usb||{};
+ $("rl-say").textContent=(!rly.control?"Not in use: the relay is never driven while relay control is off.":"The relay is "+(rly.on?"on":"off")+". It is off after every start.")+" USB power is "+(usb.on?"on":"off")+".";
+ facts("rl-facts",[["State",!rly.control?"not in use":rly.on?"on":"off",rly.control?(rly.on?"NO closed":"NC closed"):null],["Control",rly.control?"on":"off"],["Terminals","5 NO, 6 COM, 7 NC","1 A at 30 V DC"],
+  ["USB power",usb.on?"on":"off","type-A port, 5 V"]]);
+ if(cfg&&cfg.usb_power!==(usb.on?"on":"off")){cfg.usb_power=usb.on?"on":"off";const s=$("f-relayc").usb_power;if(document.activeElement!==s)s.value=cfg.usb_power}/* switched elsewhere: the select follows */
  $("f-relay").hidden=!rly.control;/* the switch only while relay control is on */
  /* Inputs */
  const ins=st.inputs||[],inUse=ins.filter(x=>x.use!=="off").length;
@@ -296,7 +304,7 @@ function fill(){
  const ta=$("f-writers").writers;if(document.activeElement!==ta)ta.value=cfg.writers.join("\n");
  const fm=$("f-mqtt");for(const n of ["mqtt_host","mqtt_port","mqtt_user","mqtt_prefix","poll","poll_s","poll_unit"])if(document.activeElement!==fm[n])fm[n].value=cfg[n];
  $("mq-passnote").textContent=cfg.mqtt_pass_set?"Set. Leave empty to keep it.":"Not set. Leave empty for none.";
- const rc=$("f-relayc").relay_control;if(document.activeElement!==rc)rc.value=cfg.relay_control;
+ const fr=$("f-relayc");for(const n of ["relay_control","usb_power"])if(document.activeElement!==fr[n])fr[n].value=cfg[n];
  const fi=$("f-inputs");for(const n of ["input1","input2"])if(document.activeElement!==fi[n])fi[n].value=cfg[n];
 }
 
@@ -324,7 +332,7 @@ for(const f of document.querySelectorAll("form[data-post]"))f.addEventListener("
  }catch(e){m.textContent=act?"No answer from the gateway: check the relay's state above.":"No answer from the gateway. Not saved.";m.className="msg bad"}
  f.busy=false;for(const b of bs)b.disabled=false;draw();
 });
-$("f-relay").addEventListener("keydown",ev=>{if(ev.key==="Enter"&&ev.target.tagName==="INPUT")ev.preventDefault()});
+for(const id of ["f-relay","f-usb"])$(id).addEventListener("keydown",ev=>{if(ev.key==="Enter"&&ev.target.tagName==="INPUT")ev.preventDefault()});
 addEventListener("hashchange",route);
 poll();setInterval(poll,5000);
 </script>
