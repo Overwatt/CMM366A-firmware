@@ -106,9 +106,10 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
 | `writers` | Modbus writers | num | | | |
 | `unsaved` | Unsaved settings | bool | | | |
 
-- `main` fills the live fields every pass (`net` status, `board_ms() / 1000`,
-  `gateway_stats`), `restart` once, and `cmm_settings` plus `unsaved` (its `dirty`) after every
-  change. `gw_known`/`gw_online` come from a new `gateway_link(bool *known, bool *online)`:
+- `main` fills the whole state every pass, before `ha_tick` (cheap: a few copies): the live
+  fields (`net` status, `board_ms() / 1000`, `gateway_stats`), `restart`, `cmm_settings` and
+  `unsaved` (its `dirty`). `gw_known`/`gw_online` come from a new
+  `gateway_link(bool *known, bool *online)`:
   known once the controller has replied or the alarm is on; online while known and the alarm is
   off (the alarm: the last 3 requests timed out).
 - Uptime counts from start and wraps after 49 days, like `board_ms`.
@@ -138,7 +139,8 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
   starts everything afresh, as a connect does.
 - **Order in `ha_tick`** (one message per call): the relay's state, each input's state,
   discovery (then the `~/state` clear while polling is off), an input's config after its
-  setting changed, the controller link, the CMM's state, the controller's state.
+  setting changed, the controller link, the controller's state, the CMM's state (last, so the
+  controller's values are never held back by it).
 - `ha_tick(h, m, p, r, in, cs, now)` gains `const cmm_state_t *cs`. `ha_progress`'s total:
   110 with polling on, plus 1 (the link), plus the relay's switch, plus each input on, plus 23.
   Configs sent empty don't count.
@@ -146,8 +148,9 @@ size_t cmm_state_json(const cmm_state_t *s, char *out, size_t cap);  /* table or
 ## The page and its API
 
 - `/api/settings` gains `"poll":"on"|"off"`; POST accepts it (through `cfg_set`).
-- `/api/status`'s `poll` block: while polling is off, `on` is false and `online`/`known` come
-  from the gateway (`gateway_link`); `age` null.
+- `/api/status`'s `poll` block gains `"from"`: `"gateway"` while the `poll` setting is off
+  (then `online`/`known` come from `gateway_link`, `on` is false and `age` null), else
+  `"poll"` (as now).
 - The MQTT form gets a select, "Read the controller": "Yes, every poll period" (on) / "No: other
   clients read it through the gateway" (off). The MQTT sheet's Controller row says "online (from
   the gateway)" or "offline (from the gateway)" or "not yet heard" while polling is off.
